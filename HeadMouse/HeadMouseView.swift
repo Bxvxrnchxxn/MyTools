@@ -1,0 +1,66 @@
+import SwiftUI
+
+/// หน้าตั้งค่าของ HeadMouse
+struct HeadMouseView: View {
+    @EnvironmentObject var t: HeadTracker
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(t.status).font(.caption).foregroundStyle(.secondary)
+
+            HStack {
+                Button(t.isRunning ? "หยุด" : "เริ่ม") {
+                    t.isRunning ? t.stop() : t.start()
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("ตั้งกลางจอ (Recenter)") { t.recenter() }
+                    .disabled(!t.isRunning)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading) {
+                Text("ช่วงหันหัว: \(Int(t.range))°  (น้อย = ไวขึ้น)")
+                Slider(value: $t.range, in: 8...45)
+            }
+            VStack(alignment: .leading) {
+                Text("ความนุ่มนวล: \(t.smoothing, specifier: "%.2f")")
+                Slider(value: $t.smoothing, in: 0...0.95)
+            }
+
+            HStack {
+                Toggle("กลับแกน X", isOn: $t.invertX)
+                Toggle("กลับแกน Y", isOn: $t.invertY)
+            }
+
+            Divider()
+
+            Toggle("ใช้ trackpad ร่วมได้ (หัวหยุดคุมชั่วคราว)", isOn: $t.yieldToTrackpad)
+            if t.yieldToTrackpad {
+                Text("กลับมาคุมด้วยหัวหลังปล่อย \(t.yieldDelay, specifier: "%.1f") วินาที")
+                Slider(value: $t.yieldDelay, in: 0.2...2)
+            }
+
+            Divider()
+
+            Toggle("กดหูฟังเพื่อคลิก (1 ครั้ง = ซ้าย, 2 ครั้ง = ขวา)", isOn: $t.pressClickEnabled)
+            if t.pressClickEnabled {
+                Text(t.lastPress).font(.caption).foregroundStyle(.secondary)
+            }
+
+            Toggle("ปัดหูฟังเพื่อเลื่อนหน้าจอ (ล็อกระดับเสียงไว้)", isOn: $t.swipeScrollEnabled)
+            if t.swipeScrollEnabled {
+                Text("เลื่อนครั้งละ \(Int(t.scrollAmount)) บรรทัด")
+                Slider(value: $t.scrollAmount, in: 1...15)
+            }
+
+            Divider()
+
+            Toggle("คลิกเมื่อจ้องค้าง (Dwell click)", isOn: $t.dwellEnabled)
+            if t.dwellEnabled {
+                Text("จ้องค้าง \(t.dwellTime, specifier: "%.1f") วินาที")
+                Slider(value: $t.dwellTime, in: 0.5...3)
+            }
+        }
+    }
+}

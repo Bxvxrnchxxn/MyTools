@@ -1,0 +1,450 @@
+import Foundation
+import CoreMotion
+import AppKit
+import ApplicationServices
+import MediaPlayer
+import CoreAudio
+import AudioToolbox
+
+/// ตราประทับบน event ที่แอปเราสร้างเอง เพื่อแยกออกจากการขยับ trackpad จริง
+private let headMouseMarker: Int64 = 0x4845_414D
+
+/// อ่านการหมุนศีรษะจาก AirPods แล้วแปลงเป็นตำแหน่งเมาส์
+@MainActor
+final class HeadTracker: NSObject, ObservableObject {
+    private let manager = CMHeadphoneMotionManager()
+
+    // สถานะ
+    @Published var isRunning = false
+    @Published var connected = false
+    @Published var status = "ยังไม่เริ่ม"
+
+    // การตั้งค่า
+    @Published var range: Double = 20          // หันหัวกี่องศาถึงครึ่งจอ
+    @Published var smoothing: Double = 0.6     // 0 = ไวสุด, 0.95 = นุ่มสุด
+    @Published var invertX = false
+    @Published var invertY = false
+    @Published var dwellEnabled = false
+    @Published var dwellTime: Double = 1.0     // วินาที
+    @Published var yieldToTrackpad = true      // ใช้ trackpad แล้วหัวหยุดคุมชั่วคราว
+    @Published var yieldDelay: Double = 0.6    // วินาทีหลังปล่อย trackpad
+    @Published var pressClickEnabled = true {  // กดหูฟังเพื่อคลิก
+        didSet {
+            guard isRunning else { return }
+            if pressClickEnabled { startWatchingPresses() } else { stopWatchingPresses() }
+        }
+    }
+    @Published var lastPress = "ยังไม่ได้รับการกดจากหูฟัง"
+    @Published var swipeScrollEnabled = true { // ปัดก้านหูฟังเพื่อเลื่อนหน้าจอ
+        didSet {
+            guard isRunning else { return }
+            if swipeScrollEnabled { startWatchingSwipes() } else { stopWatchingSwipes() }
+        }
+    }
+    @Published var scrollAmount: Double = 5    // เลื่อนกี่บรรทัดต่อการปัด 1 ครั้ง
+
+    private var refYaw: Double?
+    private var refPitch: Double?
+    private var sx: Double = 0
+    private var sy: Double = 0
+
+    /// จุดอ้างอิงของเคอร์เซอร์ (nil = กลางจอ) — ย้ายตามตำแหน่งที่ใช้ trackpad ล่าสุด
+    private var basePoint: CGPoint?
+    private var pausedUntil = Date.distantPast
+    private var needsReanchor = false
+    private var userMonitor: Any?
+    private var pressTargets: [(MPRemoteCommand, Any)] = []
+
+    private var volumeDevice: AudioDeviceID?
+    private var baselineVolume: Float32 = 0
+    private var originalVolume: Float32 = 0
+    private var volumeListener: AudioObjectPropertyListenerBlock?
+    private var outputListener: AudioObjectPropertyListenerBlock?
+    private var volumeAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+        mScope: kAudioDevicePropertyScopeOutput,
+        mElement: kAudioObjectPropertyElementMain)
+    private var outputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+
+    /// ตำแหน่งเคอร์เซอร์ย้อนหลัง ใช้หาจุดที่ชี้อยู่ตอนกดหูฟังจริง
+    private var recentPoints: [(time: Date, point: CGPoint)] = []
+    private let pressLatency: TimeInterval = 0.3   // ระบบรอดูว่าจะกดซ้ำไหมก่อนส่งคำสั่งมา
+    private let clickHold: TimeInterval = 0.05     // เวลาระหว่างกดลงกับปล่อยปุ่มเมาส์
+
+    private var dwellAnchor: CGPoint?
+    private var dwellStart = Date()
+    private var dwellFired = false
+    private let dwellRadius: CGFloat = 18
+
+    // MARK: - เริ่ม / หยุด
+
+    func start() {
+        guard requestAccessibility() else { return }
+
+        guard manager.isDeviceMotionAvailable else {
+            status = "เครื่องนี้ไม่รองรับ head tracking (ต้อง macOS 14+)"
+            return
+        }
+
+        let motionAuth = CMHeadphoneMotionManager.authorizationStatus()
+        guard motionAuth != .denied, motionAuth != .restricted else {
+            status = "กรุณาอนุญาต Motion ใน Privacy & Security แล้วเปิดแอปใหม่"
+            return
+        }
+
+        manager.delegate = self
+        refYaw = nil
+        basePoint = nil
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
+            let yaw = motion?.attitude.yaw
+            let pitch = motion?.attitude.pitch
+            let message = error?.localizedDescription
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let message { self.status = "ผิดพลาด: \(message)"; return }
+                if let yaw, let pitch { self.handle(yaw: yaw, pitch: pitch) }
+            }
+        }
+        isRunning = true
+        startWatchingTrackpad()
+        if pressClickEnabled { startWatchingPresses() }
+        if swipeScrollEnabled { startWatchingSwipes() }
+        status = "กำลังรอข้อมูลจาก AirPods…"
+    }
+
+    func stop() {
+        isRunning = false
+        manager.stopDeviceMotionUpdates()
+        stopWatchingTrackpad()
+        stopWatchingPresses()
+        stopWatchingSwipes()
+        status = "หยุดแล้ว"
+    }
+
+    /// ตั้งตำแหน่งหัวปัจจุบันให้ตรงกับกลางจอ
+    func recenter() {
+        refYaw = nil
+        refPitch = nil
+        basePoint = nil
+        recentPoints = []
+    }
+
+    // MARK: - ตรวจจับการใช้ trackpad / เมาส์จริง
+
+    private func startWatchingTrackpad() {
+        guard userMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged,
+            .leftMouseDown, .rightMouseDown, .scrollWheel
+        ]
+        userMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            // ข้าม event ที่แอปเราสร้างเอง
+            let isOurs = event.cgEvent?.getIntegerValueField(.eventSourceUserData) == headMouseMarker
+            if isOurs { return }
+            MainActor.assumeIsolated { self?.userUsedTrackpad() }
+        }
+    }
+
+    private func stopWatchingTrackpad() {
+        if let userMonitor { NSEvent.removeMonitor(userMonitor) }
+        userMonitor = nil
+    }
+
+    private func userUsedTrackpad() {
+        guard yieldToTrackpad, isRunning else { return }
+        pausedUntil = Date().addingTimeInterval(yieldDelay)
+        needsReanchor = true
+        dwellAnchor = nil
+        recentPoints = []
+        status = "ใช้ trackpad อยู่ — หัวหยุดคุมชั่วคราว"
+    }
+
+    // MARK: - กดหูฟังเพื่อคลิก
+
+    /// ระบบส่งการกดหูฟังเป็นคำสั่งเล่นเพลง และไม่บอกว่ามาจากข้างไหน
+    /// กด 1 ครั้ง = play/pause → คลิกซ้าย, กด 2 ครั้ง = เพลงถัดไป → คลิกขวา
+    private func startWatchingPresses() {
+        guard pressTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        for command in [center.togglePlayPauseCommand, center.playCommand, center.pauseCommand] {
+            addPressTarget(command, button: .left)
+        }
+        addPressTarget(center.nextTrackCommand, button: .right)
+
+        // ต้องเป็นแอป Now Playing ถึงจะได้รับคำสั่งเหล่านี้
+        let nowPlaying = MPNowPlayingInfoCenter.default()
+        nowPlaying.nowPlayingInfo = [MPMediaItemPropertyTitle: "HeadMouse"]
+        nowPlaying.playbackState = .playing
+    }
+
+    private func stopWatchingPresses() {
+        for (command, target) in pressTargets { command.removeTarget(target) }
+        pressTargets = []
+        let nowPlaying = MPNowPlayingInfoCenter.default()
+        nowPlaying.nowPlayingInfo = nil
+        nowPlaying.playbackState = .stopped
+    }
+
+    private func addPressTarget(_ command: MPRemoteCommand, button: CGMouseButton) {
+        let target = command.addTarget { @Sendable [weak self] _ in
+            Task { @MainActor in self?.handlePress(button: button) }
+            return .success
+        }
+        pressTargets.append((command, target))
+    }
+
+    private func handlePress(button: CGMouseButton) {
+        guard isRunning, pressClickEnabled else { return }
+        let cutoff = Date().addingTimeInterval(-pressLatency)
+        guard let p = recentPoints.last(where: { $0.time <= cutoff })?.point ?? currentCursor() else { return }
+        click(at: p, button: button)
+        // ให้เคอร์เซอร์อยู่ตรงจุดที่คลิก แล้วขยับต่อจากมุมหัวตอนนี้ ไม่กระโดดกลับ
+        basePoint = p
+        refYaw = nil
+        recentPoints = []
+        lastPress = button == .left ? "ล่าสุด: กด 1 ครั้ง → คลิกซ้าย" : "ล่าสุด: กด 2 ครั้ง → คลิกขวา"
+    }
+
+    // MARK: - ปัดหูฟังเพื่อเลื่อนหน้าจอ
+
+    /// ระบบไม่ส่งการปัดก้านมาให้แอป แต่การปัดจะเปลี่ยนระดับเสียง
+    /// จึงดูจากระดับเสียงที่เปลี่ยน แล้วคืนค่าเดิมทันที
+    private func startWatchingSwipes() {
+        guard outputListener == nil else { return }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.bindVolumeDevice() }
+        }
+        outputListener = listener
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                            &outputAddress, .main, listener)
+        bindVolumeDevice()
+    }
+
+    private func stopWatchingSwipes() {
+        if let outputListener {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                                   &outputAddress, .main, outputListener)
+        }
+        outputListener = nil
+        unbindVolumeDevice()
+    }
+
+    /// ผูกกับอุปกรณ์เสียงปัจจุบัน เฉพาะ Bluetooth เพื่อไม่ล็อกเสียงลำโพงเครื่อง
+    private func bindVolumeDevice() {
+        unbindVolumeDevice()
+        // คำสั่งที่ค้างคิวอยู่อาจมาถึงหลังกดหยุด จึงต้องไม่ผูกซ้ำ
+        guard isRunning, swipeScrollEnabled,
+              let device = defaultOutputDevice(), isBluetooth(device),
+              let volume = readVolume(device) else { return }
+
+        // ถ้าเสียงสุดขอบจะปัดต่อไปทางนั้นไม่ได้ จึงต้องเว้นระยะไว้
+        originalVolume = volume
+        baselineVolume = min(max(volume, 0.1), 0.9)
+        if baselineVolume != volume { writeVolume(baselineVolume, device) }
+
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.volumeChanged() }
+        }
+        volumeListener = listener
+        volumeDevice = device
+        AudioObjectAddPropertyListenerBlock(device, &volumeAddress, .main, listener)
+    }
+
+    private func unbindVolumeDevice() {
+        guard let device = volumeDevice, let listener = volumeListener else { return }
+        AudioObjectRemovePropertyListenerBlock(device, &volumeAddress, .main, listener)
+        writeVolume(originalVolume, device)
+        volumeDevice = nil
+        volumeListener = nil
+    }
+
+    private func volumeChanged() {
+        guard isRunning, swipeScrollEnabled,
+              let device = volumeDevice, let volume = readVolume(device) else { return }
+        let change = volume - baselineVolume
+        // การคืนค่าของเราเองจะกลับมาที่ baseline จึงไม่นับเป็นการปัด
+        guard abs(change) > 0.005 else { return }
+        writeVolume(baselineVolume, device)
+        scroll(up: change > 0)
+        lastPress = change > 0 ? "ล่าสุด: ปัดขึ้น → เลื่อนขึ้น" : "ล่าสุด: ปัดลง → เลื่อนลง"
+    }
+
+    private func defaultOutputDevice() -> AudioDeviceID? {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let result = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+                                                &outputAddress, 0, nil, &size, &device)
+        return result == noErr ? device : nil
+    }
+
+    private func isBluetooth(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else {
+            return false
+        }
+        return transport == kAudioDeviceTransportTypeBluetooth
+            || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private func readVolume(_ device: AudioDeviceID) -> Float32? {
+        var volume = Float32(0)
+        var size = UInt32(MemoryLayout<Float32>.size)
+        let result = AudioObjectGetPropertyData(device, &volumeAddress, 0, nil, &size, &volume)
+        return result == noErr ? volume : nil
+    }
+
+    private func writeVolume(_ volume: Float32, _ device: AudioDeviceID) {
+        var volume = volume
+        AudioObjectSetPropertyData(device, &volumeAddress, 0, nil,
+                                   UInt32(MemoryLayout<Float32>.size), &volume)
+    }
+
+    // MARK: - แปลงมุมหัวเป็นตำแหน่งเมาส์
+
+    private func handle(yaw: Double, pitch: Double) {
+        guard isRunning else { return }
+
+        // ระหว่างใช้ trackpad ไม่ยุ่งกับเคอร์เซอร์
+        if Date() < pausedUntil { return }
+
+        // เพิ่งปล่อย trackpad → ใช้ตำแหน่งเคอร์เซอร์ตอนนี้ + มุมหัวตอนนี้เป็นจุดอ้างอิงใหม่
+        if needsReanchor {
+            needsReanchor = false
+            refYaw = yaw
+            refPitch = pitch
+            basePoint = currentCursor()
+            sx = 0; sy = 0
+        }
+
+        if refYaw == nil {
+            refYaw = yaw
+            refPitch = pitch
+            sx = 0; sy = 0
+        }
+        status = "กำลังทำงาน"
+
+        let dYaw = angleDiff(yaw, refYaw!) * 180 / .pi
+        let dPitch = (pitch - refPitch!) * 180 / .pi
+
+        // หันซ้าย = yaw เป็นบวก → เคอร์เซอร์ไปซ้าย
+        var nx = clamp(-dYaw / range)
+        // แกนตั้งใช้ช่วงแคบกว่า เพราะก้ม-เงยได้น้อยกว่าหันข้าง
+        var ny = clamp(-dPitch / (range * 0.6))
+        if invertX { nx = -nx }
+        if invertY { ny = -ny }
+
+        // smoothing แบบ low-pass
+        let a = 1 - min(smoothing, 0.95)
+        sx += (nx - sx) * a
+        sy += (ny - sy) * a
+
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let base = basePoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let p = CGPoint(
+            x: min(max(base.x + CGFloat(sx) * bounds.width / 2, bounds.minX), bounds.maxX - 1),
+            y: min(max(base.y + CGFloat(sy) * bounds.height / 2, bounds.minY), bounds.maxY - 1)
+        )
+        moveMouse(to: p)
+        let now = Date()
+        recentPoints.append((now, p))
+        recentPoints.removeAll { now.timeIntervalSince($0.time) > 1 }
+        if dwellEnabled { checkDwell(at: p) }
+    }
+
+    // MARK: - คลิกแบบจ้องค้าง
+
+    private func checkDwell(at p: CGPoint) {
+        guard let anchor = dwellAnchor, hypot(p.x - anchor.x, p.y - anchor.y) < dwellRadius else {
+            dwellAnchor = p
+            dwellStart = Date()
+            dwellFired = false
+            return
+        }
+        if !dwellFired && Date().timeIntervalSince(dwellStart) >= dwellTime {
+            click(at: p)
+            dwellFired = true
+        }
+    }
+
+    // MARK: - สั่งเมาส์
+
+    private func post(_ type: CGEventType, at p: CGPoint, button: CGMouseButton = .left) {
+        guard let e = CGEvent(mouseEventSource: nil, mouseType: type,
+                              mouseCursorPosition: p, mouseButton: button) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: headMouseMarker)
+        if type != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
+        e.post(tap: .cghidEventTap)
+    }
+
+    private func moveMouse(to p: CGPoint) {
+        post(.mouseMoved, at: p)
+    }
+
+    private func click(at p: CGPoint, button: CGMouseButton = .left) {
+        // หยุดขยับเคอร์เซอร์ระหว่างคลิก เพื่อไม่ให้ปุ่มกดลงกับปล่อยคนละจุด
+        pausedUntil = max(pausedUntil, Date().addingTimeInterval(clickHold * 2))
+        post(button == .left ? .leftMouseDown : .rightMouseDown, at: p, button: button)
+        Task { @MainActor [clickHold] in
+            try? await Task.sleep(for: .seconds(clickHold))
+            self.post(button == .left ? .leftMouseUp : .rightMouseUp, at: p, button: button)
+        }
+    }
+
+    private func scroll(up: Bool) {
+        let lines = Int32(scrollAmount) * (up ? 1 : -1)
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                              wheel1: lines, wheel2: 0, wheel3: 0) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: headMouseMarker)
+        e.post(tap: .cghidEventTap)
+    }
+
+    private func currentCursor() -> CGPoint? {
+        CGEvent(source: nil)?.location
+    }
+
+    private func requestAccessibility() -> Bool {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let trusted = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        if !trusted {
+            status = "กรุณาอนุญาต Accessibility แล้วกดเริ่มอีกครั้ง"
+        }
+        return trusted
+    }
+
+    // MARK: - ตัวช่วย
+
+    private func clamp(_ v: Double) -> Double { max(-1, min(1, v)) }
+
+    private func angleDiff(_ a: Double, _ b: Double) -> Double {
+        var d = a - b
+        while d > .pi { d -= 2 * .pi }
+        while d < -.pi { d += 2 * .pi }
+        return d
+    }
+}
+
+// MARK: - แจ้งเตือนเมื่อ AirPods เชื่อม / หลุด
+
+extension HeadTracker: CMHeadphoneMotionManagerDelegate {
+    nonisolated func headphoneMotionManagerDidConnect(_ manager: CMHeadphoneMotionManager) {
+        Task { @MainActor in
+            self.connected = true
+            self.recenter()
+        }
+    }
+
+    nonisolated func headphoneMotionManagerDidDisconnect(_ manager: CMHeadphoneMotionManager) {
+        Task { @MainActor in
+            self.connected = false
+            self.status = "AirPods หลุดการเชื่อมต่อ"
+        }
+    }
+}
