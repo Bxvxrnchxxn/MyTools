@@ -13,14 +13,26 @@ struct HeadMouseView: View {
                     t.isRunning ? t.stop() : t.start()
                 }
                 .keyboardShortcut(.defaultAction)
-                Button("ตั้งกลางจอ (Recenter)") { t.recenter() }
-                    .disabled(!t.isRunning)
+                if t.mode == .head {
+                    Button("ตั้งกลางจอ (Recenter)") { t.recenter() }
+                        .disabled(!t.isRunning)
+                }
             }
 
             Divider()
 
+            Picker("ควบคุมแบบ", selection: $t.mode) {
+                ForEach(ControlMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            if t.mode == .joystick {
+                Toggle("ใช้เฉพาะหูฟังขวา (หยุดเมื่อระบบส่งข้างซ้าย)", isOn: $t.rightBudOnly)
+            }
             VStack(alignment: .leading) {
-                Text("ช่วงหันหัว: \(Int(t.range))°  (น้อย = ไวขึ้น)")
+                Text(t.mode == .joystick
+                     ? "ขยับ \(Int(t.range))° = ครึ่งจอ  (น้อย = ไวขึ้น)"
+                     : "ช่วงหันหัว: \(Int(t.range))°  (น้อย = ไวขึ้น)")
                 Slider(value: $t.range, in: 8...45)
             }
             VStack(alignment: .leading) {

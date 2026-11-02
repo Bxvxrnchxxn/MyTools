@@ -10,6 +10,12 @@ import AVFoundation
 /// ตราประทับบน event ที่แอปเราสร้างเอง เพื่อแยกออกจากการขยับ trackpad จริง
 private let headMouseMarker: Int64 = 0x4845_414D
 
+/// วิธีแปลงการหมุนของหูฟังเป็นการขยับเมาส์
+enum ControlMode: String, CaseIterable {
+    case joystick = "จอย"   // มุมที่ขยับ = ระยะที่เคอร์เซอร์ขยับ หยุดขยับ = หยุด
+    case head = "หัว"       // มุมหัว = ตำแหน่งบนจอ
+}
+
 /// อ่านการหมุนศีรษะจาก AirPods แล้วแปลงเป็นตำแหน่งเมาส์
 @MainActor
 final class HeadTracker: NSObject, ObservableObject {
@@ -21,6 +27,14 @@ final class HeadTracker: NSObject, ObservableObject {
     @Published var status = "ยังไม่เริ่ม"
 
     // การตั้งค่า
+    @Published var mode: ControlMode = .joystick {
+        didSet {
+            // เริ่มโหมดใหม่จากตำแหน่งเคอร์เซอร์ตอนนี้ ไม่กระโดด
+            recenter()
+            basePoint = currentCursor()
+        }
+    }
+    @Published var rightBudOnly = false        // โหมดจอย: ไม่รับข้อมูลจากหูฟังซ้าย
     @Published var range: Double = 20          // หันหัวกี่องศาถึงครึ่งจอ
     @Published var smoothing: Double = 0.6     // 0 = ไวสุด, 0.95 = นุ่มสุด
     @Published var invertX = false
@@ -51,6 +65,14 @@ final class HeadTracker: NSObject, ObservableObject {
 
     /// จุดอ้างอิงของเคอร์เซอร์ (nil = กลางจอ) — ย้ายตามตำแหน่งที่ใช้ trackpad ล่าสุด
     private var basePoint: CGPoint?
+    /// ตำแหน่งละเอียดกว่าจุดของจอ ระหว่างเคอร์เซอร์ขยับในโหมดจอย
+    private var joystickPoint: CGPoint?
+    /// ระยะที่ยังไม่ได้ขยับจริง ค่อยๆ ปล่อยออกตาม smoothing
+    private var pendingX: Double = 0
+    private var pendingY: Double = 0
+    /// หูฟังข้างที่ระบบกำลังส่งข้อมูลมา
+    private var activeSensor: CMDeviceMotion.SensorLocation?
+    private let joystickNoise = 0.01           // องศาต่อรอบที่เล็กกว่านี้ถือเป็นสัญญาณรบกวน
     private var pausedUntil = Date.distantPast
     private var needsReanchor = false
     private var userMonitor: Any?
@@ -58,6 +80,10 @@ final class HeadTracker: NSObject, ObservableObject {
     private let silenceEngine = AVAudioEngine()
     private let silencePlayer = AVAudioPlayerNode()
     private var nowPlayingTimer: Timer?
+    private let nowPlayingStart = Date()
+    private var motionWatchdog: Timer?
+    private var lastMotionTime = Date()
+    private let motionTimeout: TimeInterval = 3   // ไม่มีข้อมูลนานเท่านี้ถือว่าหลุด
 
     private var volumeDevice: AudioDeviceID?
     private var baselineVolume: Float32 = 0
@@ -102,15 +128,10 @@ final class HeadTracker: NSObject, ObservableObject {
         manager.delegate = self
         refYaw = nil
         basePoint = nil
-        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
-            let yaw = motion?.attitude.yaw
-            let pitch = motion?.attitude.pitch
-            let message = error?.localizedDescription
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if let message { self.status = "ผิดพลาด: \(message)"; return }
-                if let yaw, let pitch { self.handle(yaw: yaw, pitch: pitch) }
-            }
+        activeSensor = nil
+        startMotionUpdates()
+        motionWatchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkMotion() }
         }
         isRunning = true
         startWatchingTrackpad()
@@ -121,6 +142,8 @@ final class HeadTracker: NSObject, ObservableObject {
 
     func stop() {
         isRunning = false
+        motionWatchdog?.invalidate()
+        motionWatchdog = nil
         manager.stopDeviceMotionUpdates()
         stopWatchingTrackpad()
         stopWatchingPresses()
@@ -128,11 +151,43 @@ final class HeadTracker: NSObject, ObservableObject {
         status = "หยุดแล้ว"
     }
 
+    private func startMotionUpdates() {
+        lastMotionTime = Date()
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
+            let yaw = motion?.attitude.yaw
+            let pitch = motion?.attitude.pitch
+            let sensor = motion?.sensorLocation
+            let message = error?.localizedDescription
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let message { self.status = "ผิดพลาด: \(message)"; return }
+                self.lastMotionTime = Date()
+                if let yaw, let pitch, let sensor, self.acceptSensor(sensor) {
+                    self.handle(yaw: yaw, pitch: pitch)
+                }
+            }
+        }
+    }
+
+    /// ระบบอาจหยุดส่งข้อมูลเองโดยไม่แจ้ง จึงต้องเริ่มรับใหม่ให้เอง
+    private func checkMotion() {
+        guard isRunning, Date().timeIntervalSince(lastMotionTime) > motionTimeout else { return }
+        status = "ไม่ได้รับข้อมูลจาก AirPods — กำลังเชื่อมต่อใหม่…"
+        manager.stopDeviceMotionUpdates()
+        activeSensor = nil
+        recenter()
+        basePoint = currentCursor()
+        startMotionUpdates()
+    }
+
     /// ตั้งตำแหน่งหัวปัจจุบันให้ตรงกับกลางจอ
     func recenter() {
         refYaw = nil
         refPitch = nil
         basePoint = nil
+        joystickPoint = nil
+        pendingX = 0
+        pendingY = 0
         recentPoints = []
     }
 
@@ -201,9 +256,13 @@ final class HeadTracker: NSObject, ObservableObject {
     private func claimNowPlaying() {
         playSilence()
         let nowPlaying = MPNowPlayingInfoCenter.default()
-        nowPlaying.nowPlayingInfo = [MPMediaItemPropertyTitle: "HeadMouse"]
-        // ตั้งค่าเดิมซ้ำระบบจะไม่สนใจ จึงต้องสลับสถานะก่อน
-        nowPlaying.playbackState = .paused
+        // ห้ามสลับเป็น paused เพราะทุกครั้งที่สลับ ระบบจะขอเส้นทางเสียงกับ AirPods ใหม่
+        // ระบบข้ามข้อมูลที่ซ้ำเดิม จึงอัปเดตเวลาที่เล่นไปแล้วแทน
+        nowPlaying.nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "HeadMouse",
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Date().timeIntervalSince(nowPlayingStart),
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0
+        ]
         nowPlaying.playbackState = .playing
     }
 
@@ -239,9 +298,16 @@ final class HeadTracker: NSObject, ObservableObject {
         let cutoff = Date().addingTimeInterval(-pressLatency)
         guard let p = recentPoints.last(where: { $0.time <= cutoff })?.point ?? currentCursor() else { return }
         click(at: p, button: button)
-        // ให้เคอร์เซอร์อยู่ตรงจุดที่คลิก แล้วขยับต่อจากมุมหัวตอนนี้ ไม่กระโดดกลับ
-        basePoint = p
-        refYaw = nil
+        if mode == .joystick {
+            // ทิ้งระยะที่ค้างอยู่ เพื่อให้เคอร์เซอร์อยู่ตรงจุดที่คลิก
+            joystickPoint = p
+            pendingX = 0
+            pendingY = 0
+        } else {
+            // ให้เคอร์เซอร์อยู่ตรงจุดที่คลิก แล้วขยับต่อจากมุมหัวตอนนี้ ไม่กระโดดกลับ
+            basePoint = p
+            refYaw = nil
+        }
         recentPoints = []
         lastPress = button == .left ? "ล่าสุด: กด 1 ครั้ง → คลิกซ้าย" : "ล่าสุด: กด 2 ครั้ง → คลิกขวา"
     }
@@ -345,6 +411,35 @@ final class HeadTracker: NSObject, ObservableObject {
                                    UInt32(MemoryLayout<Float32>.size), &volume)
     }
 
+    // MARK: - เลือกข้างหูฟัง
+
+    /// ระบบเลือกเองว่าจะส่งข้อมูลจากหูฟังข้างไหน แอปสั่งไม่ได้ จึงทำได้แค่กรองข้อมูลที่รับ
+    /// ค่าเริ่มต้นใช้ข้างที่ระบบส่งมา เพราะการรับเฉพาะข้างขวาทำให้เคอร์เซอร์ค้างเมื่อระบบส่งข้างซ้าย
+    private func acceptSensor(_ sensor: CMDeviceMotion.SensorLocation) -> Bool {
+        if sensor != activeSensor {
+            // มุมของแต่ละข้างไม่ตรงกัน ต้องตั้งจุดอ้างอิงใหม่ ไม่งั้นเคอร์เซอร์จะกระโดด
+            activeSensor = sensor
+            recenter()
+            basePoint = currentCursor()
+        }
+        guard isRunning, mode == .joystick, rightBudOnly, sensor == .headphoneLeft else { return true }
+        setStatus("ระบบกำลังส่งข้อมูลจากหูฟังซ้าย — เคอร์เซอร์จะหยุดจนกว่าระบบจะสลับกลับ")
+        return false
+    }
+
+    /// ข้อมูลมาถี่มาก การตั้งค่า @Published ซ้ำจะทำให้หน้าจอวาดใหม่โดยเปล่าประโยชน์
+    private func setStatus(_ text: String) {
+        if status != text { status = text }
+    }
+
+    private var workingStatus: String {
+        switch activeSensor {
+        case .headphoneLeft: return "กำลังทำงาน (ข้อมูลจากหูฟังซ้าย)"
+        case .headphoneRight: return "กำลังทำงาน (ข้อมูลจากหูฟังขวา)"
+        default: return "กำลังทำงาน"
+        }
+    }
+
     // MARK: - แปลงมุมหัวเป็นตำแหน่งเมาส์
 
     private func handle(yaw: Double, pitch: Double) {
@@ -352,6 +447,11 @@ final class HeadTracker: NSObject, ObservableObject {
 
         // ระหว่างใช้ trackpad ไม่ยุ่งกับเคอร์เซอร์
         if Date() < pausedUntil { return }
+
+        if mode == .joystick {
+            handleJoystick(yaw: yaw, pitch: pitch)
+            return
+        }
 
         // เพิ่งปล่อย trackpad → ใช้ตำแหน่งเคอร์เซอร์ตอนนี้ + มุมหัวตอนนี้เป็นจุดอ้างอิงใหม่
         if needsReanchor {
@@ -367,8 +467,24 @@ final class HeadTracker: NSObject, ObservableObject {
             refPitch = pitch
             sx = 0; sy = 0
         }
-        status = "กำลังทำงาน"
+        setStatus(workingStatus)
+        updateDeflection(yaw: yaw, pitch: pitch)
 
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let base = basePoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let p = CGPoint(
+            x: min(max(base.x + CGFloat(sx) * bounds.width / 2, bounds.minX), bounds.maxX - 1),
+            y: min(max(base.y + CGFloat(sy) * bounds.height / 2, bounds.minY), bounds.maxY - 1)
+        )
+        moveMouse(to: p)
+        let now = Date()
+        recentPoints.append((now, p))
+        recentPoints.removeAll { now.timeIntervalSince($0.time) > 1 }
+        if dwellEnabled { checkDwell(at: p) }
+    }
+
+    /// แปลงมุมที่ต่างจากจุดอ้างอิงเป็นค่า -1...1 เก็บไว้ใน sx, sy
+    private func updateDeflection(yaw: Double, pitch: Double) {
         let dYaw = angleDiff(yaw, refYaw!) * 180 / .pi
         let dPitch = (pitch - refPitch!) * 180 / .pi
 
@@ -383,14 +499,63 @@ final class HeadTracker: NSObject, ObservableObject {
         let a = 1 - min(smoothing, 0.95)
         sx += (nx - sx) * a
         sy += (ny - sy) * a
+    }
 
+    // MARK: - โหมดจอย
+
+    private func handleJoystick(yaw: Double, pitch: Double) {
+        // เพิ่งปล่อย trackpad → ไม่นับมุมที่หมุนไประหว่างนั้น ขยับต่อจากเคอร์เซอร์ตอนนี้
+        if needsReanchor {
+            needsReanchor = false
+            refYaw = nil
+            joystickPoint = nil
+        }
+
+        setStatus(workingStatus)
+        guard let lastYaw = refYaw, let lastPitch = refPitch else {
+            refYaw = yaw
+            refPitch = pitch
+            pendingX = 0
+            pendingY = 0
+            return
+        }
+        refYaw = yaw
+        refPitch = pitch
+
+        let dYaw = angleDiff(yaw, lastYaw) * 180 / .pi
+        let dPitch = (pitch - lastPitch) * 180 / .pi
         let bounds = CGDisplayBounds(CGMainDisplayID())
-        let base = basePoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        let p = CGPoint(
-            x: min(max(base.x + CGFloat(sx) * bounds.width / 2, bounds.minX), bounds.maxX - 1),
-            y: min(max(base.y + CGFloat(sy) * bounds.height / 2, bounds.minY), bounds.maxY - 1)
-        )
-        moveMouse(to: p)
+
+        // อัตราขยับเท่าโหมดหัว แต่ไม่จำกัดช่วงองศา และไม่มีจุดกลางให้ต้องคอยเล็งกลับ
+        if abs(dYaw) >= joystickNoise {
+            pendingX += (invertX ? dYaw : -dYaw) / range * Double(bounds.width) / 2
+        }
+        if abs(dPitch) >= joystickNoise {
+            pendingY += (invertY ? dPitch : -dPitch) / (range * 0.6) * Double(bounds.height) / 2
+        }
+
+        // smoothing แบบเดียวกับโหมดหัว
+        let a = 1 - min(smoothing, 0.95)
+        let stepX = pendingX * a
+        let stepY = pendingY * a
+
+        let p: CGPoint
+        if hypot(stepX, stepY) < 0.05 {
+            // แทบไม่ขยับ: ไม่ส่ง event เพื่อไม่กวนการใช้เมาส์อื่น
+            joystickPoint = nil
+            guard let cursor = currentCursor() else { return }
+            p = cursor
+        } else {
+            guard let start = joystickPoint ?? currentCursor() else { return }
+            pendingX -= stepX
+            pendingY -= stepY
+            p = CGPoint(
+                x: min(max(start.x + CGFloat(stepX), bounds.minX), bounds.maxX - 1),
+                y: min(max(start.y + CGFloat(stepY), bounds.minY), bounds.maxY - 1)
+            )
+            joystickPoint = p
+            moveMouse(to: p)
+        }
         let now = Date()
         recentPoints.append((now, p))
         recentPoints.removeAll { now.timeIntervalSince($0.time) > 1 }
