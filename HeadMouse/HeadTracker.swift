@@ -5,6 +5,7 @@ import ApplicationServices
 import MediaPlayer
 import CoreAudio
 import AudioToolbox
+import AVFoundation
 
 /// ตราประทับบน event ที่แอปเราสร้างเอง เพื่อแยกออกจากการขยับ trackpad จริง
 private let headMouseMarker: Int64 = 0x4845_414D
@@ -54,6 +55,9 @@ final class HeadTracker: NSObject, ObservableObject {
     private var needsReanchor = false
     private var userMonitor: Any?
     private var pressTargets: [(MPRemoteCommand, Any)] = []
+    private let silenceEngine = AVAudioEngine()
+    private let silencePlayer = AVAudioPlayerNode()
+    private var nowPlayingTimer: Timer?
 
     private var volumeDevice: AudioDeviceID?
     private var baselineVolume: Float32 = 0
@@ -175,17 +179,51 @@ final class HeadTracker: NSObject, ObservableObject {
         addPressTarget(center.nextTrackCommand, button: .right)
 
         // ต้องเป็นแอป Now Playing ถึงจะได้รับคำสั่งเหล่านี้
-        let nowPlaying = MPNowPlayingInfoCenter.default()
-        nowPlaying.nowPlayingInfo = [MPMediaItemPropertyTitle: "HeadMouse"]
-        nowPlaying.playbackState = .playing
+        // แอปอื่นที่เล่นเสียงอยู่ เช่น YouTube จะแย่งไป จึงต้องประกาศซ้ำเรื่อยๆ
+        claimNowPlaying()
+        nowPlayingTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.claimNowPlaying() }
+        }
     }
 
     private func stopWatchingPresses() {
+        nowPlayingTimer?.invalidate()
+        nowPlayingTimer = nil
+        silencePlayer.stop()
+        silenceEngine.stop()
         for (command, target) in pressTargets { command.removeTarget(target) }
         pressTargets = []
         let nowPlaying = MPNowPlayingInfoCenter.default()
         nowPlaying.nowPlayingInfo = nil
         nowPlaying.playbackState = .stopped
+    }
+
+    private func claimNowPlaying() {
+        playSilence()
+        let nowPlaying = MPNowPlayingInfoCenter.default()
+        nowPlaying.nowPlayingInfo = [MPMediaItemPropertyTitle: "HeadMouse"]
+        // ตั้งค่าเดิมซ้ำระบบจะไม่สนใจ จึงต้องสลับสถานะก่อน
+        nowPlaying.playbackState = .paused
+        nowPlaying.playbackState = .playing
+    }
+
+    /// ระบบให้ความสำคัญกับแอปที่เล่นเสียงอยู่จริง จึงเล่นเสียงเงียบไว้
+    /// เครื่องเสียงอาจหยุดเองเมื่อเปลี่ยนอุปกรณ์ จึงเช็กใหม่ทุกครั้ง
+    private func playSilence() {
+        guard !silenceEngine.isRunning || !silencePlayer.isPlaying else { return }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100),
+              let samples = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = buffer.frameCapacity
+        samples.update(repeating: 0, count: Int(buffer.frameLength))
+
+        if silencePlayer.engine == nil {
+            silenceEngine.attach(silencePlayer)
+            silenceEngine.connect(silencePlayer, to: silenceEngine.mainMixerNode, format: format)
+        }
+        guard (try? silenceEngine.start()) != nil else { return }
+        silencePlayer.scheduleBuffer(buffer, at: nil, options: .loops)
+        silencePlayer.play()
     }
 
     private func addPressTarget(_ command: MPRemoteCommand, button: CGMouseButton) {
