@@ -36,6 +36,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key>               <true/>
     <key>NSMotionUsageDescription</key>
     <string>ใช้การหมุนศีรษะจาก AirPods เพื่อคุมเมาส์</string>
+    <key>NSCameraUsageDescription</key>
+    <string>ใช้กล้องจับตำแหน่งสายตา เพื่อพาเคอร์เซอร์ไปใกล้จุดที่มอง ภาพประมวลผลในเครื่องเท่านั้น</string>
 </dict>
 </plist>
 PLIST
@@ -43,7 +45,7 @@ PLIST
 echo "→ คอมไพล์ ($ARCH)"
 swiftc -parse-as-library -O \
   -target "$ARCH-apple-macos14.0" \
-  HeadMouseApp.swift HeadTracker.swift \
+  HeadMouseApp.swift HeadTracker.swift GazeTracker.swift \
   -o "$APP/Contents/MacOS/HeadMouse"
 
 echo "→ เซ็นแอปแบบ ad-hoc"

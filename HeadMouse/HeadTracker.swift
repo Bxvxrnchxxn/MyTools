@@ -6,9 +6,21 @@ import MediaPlayer
 import CoreAudio
 import AudioToolbox
 import AVFoundation
+import os
 
 /// ตราประทับบน event ที่แอปเราสร้างเอง เพื่อแยกออกจากการขยับ trackpad จริง
 private let headMouseMarker: Int64 = 0x4845_414D
+private let blinkLog = Logger(subsystem: "local.mytools", category: "blink")
+
+/// หาตำแหน่งเคอร์เซอร์ที่อยู่ในจอ เมื่อชนขอบจะเลื่อนจุดอ้างอิงตาม
+/// พอหันกลับเคอร์เซอร์จึงออกจากขอบทันที ไม่ต้องหันกลับมาเท่ามุมที่เกินไปก่อน
+func fitCursor(base: CGPoint, offset: CGSize, in bounds: CGRect) -> (point: CGPoint, base: CGPoint) {
+    let point = CGPoint(
+        x: min(max(base.x + offset.width, bounds.minX), bounds.maxX - 1),
+        y: min(max(base.y + offset.height, bounds.minY), bounds.maxY - 1)
+    )
+    return (point, CGPoint(x: point.x - offset.width, y: point.y - offset.height))
+}
 
 /// วิธีแปลงการหมุนของหูฟังเป็นการขยับเมาส์
 enum ControlMode: String, CaseIterable {
@@ -32,8 +44,16 @@ final class HeadTracker: NSObject, ObservableObject {
             // เริ่มโหมดใหม่จากตำแหน่งเคอร์เซอร์ตอนนี้ ไม่กระโดด
             recenter()
             basePoint = currentCursor()
+            updateGazeCamera()
         }
     }
+    @Published var eyeTrackingEnabled = false { // โหมดหัว: มองแล้วเคอร์เซอร์กระโดดไปใกล้จุดนั้น
+        didSet { updateGazeCamera() }
+    }
+    @Published var blinkClickEnabled = true    // กะพริบ 2 ครั้ง = คลิกซ้าย, หลับตาค้าง = คลิกขวา
+    @Published var blinkReading = ""           // ค่าตาตอนนี้ ใช้ดูว่าระบบเห็นการปิดตาหรือไม่
+    @Published var gazeStatus = "ยังไม่ได้คาลิเบรต"
+    @Published var isCalibrating = false
     @Published var rightBudOnly = false        // โหมดจอย: ไม่รับข้อมูลจากหูฟังซ้าย
     @Published var range: Double = 20          // หันหัวกี่องศาถึงครึ่งจอ
     @Published var smoothing: Double = 0.6     // 0 = ไวสุด, 0.95 = นุ่มสุด
@@ -72,6 +92,21 @@ final class HeadTracker: NSObject, ObservableObject {
     private var pendingY: Double = 0
     /// หูฟังข้างที่ระบบกำลังส่งข้อมูลมา
     private var activeSensor: CMDeviceMotion.SensorLocation?
+
+    private let gazeCamera = GazeCamera()
+    private var gazeCameraOn = false
+    private var calibrator: GazeCalibrator?
+    private var gazeModel: GazeModel?
+    private var gazeSamples: [(time: Date, point: CGPoint)] = []
+    private var blinkDetector = BlinkDetector()
+    private let blinkHeadStill: TimeInterval = 0.2  // ก้มหัวทำให้ตาดูปิดได้ จึงไม่นับตอนหัวเพิ่งขยับ
+    private var headGesture = HeadGesture()
+    private var lastGazeJump = Date.distantPast
+    private let gazeMaxAge: TimeInterval = 0.6      // ใช้เฉพาะจุดมองล่าสุดในช่วงนี้
+    private let gazeMinSamples = 5
+    private let gazeMaxSpread: CGFloat = 200        // จุดมองแกว่งเกินนี้ถือว่าเชื่อไม่ได้ ไม่กระโดด
+    private let gazeMinJump: CGFloat = 250          // ใกล้กว่านี้ให้หัวเล็งเอง ไม่ต้องกระโดด
+    private let gazeCooldown: TimeInterval = 1.5    // ห้ามกระโดดซ้ำระหว่างกำลังเล็ง
     private let joystickNoise = 0.01           // องศาต่อรอบที่เล็กกว่านี้ถือเป็นสัญญาณรบกวน
     private var pausedUntil = Date.distantPast
     private var needsReanchor = false
@@ -134,6 +169,7 @@ final class HeadTracker: NSObject, ObservableObject {
             MainActor.assumeIsolated { self?.checkMotion() }
         }
         isRunning = true
+        updateGazeCamera()
         startWatchingTrackpad()
         if pressClickEnabled { startWatchingPresses() }
         if swipeScrollEnabled { startWatchingSwipes() }
@@ -145,6 +181,7 @@ final class HeadTracker: NSObject, ObservableObject {
         motionWatchdog?.invalidate()
         motionWatchdog = nil
         manager.stopDeviceMotionUpdates()
+        updateGazeCamera()
         stopWatchingTrackpad()
         stopWatchingPresses()
         stopWatchingSwipes()
@@ -440,10 +477,152 @@ final class HeadTracker: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - ใช้สายตาพาเคอร์เซอร์ไปใกล้เป้า (เฉพาะโหมดหัว)
+
+    func calibrateGaze() {
+        guard isRunning, mode == .head, eyeTrackingEnabled, gazeCameraOn, !isCalibrating else { return }
+        isCalibrating = true
+        gazeStatus = "กำลังคาลิเบรต…"
+        let calibrator = GazeCalibrator { [weak self] model in
+            guard let self else { return }
+            self.isCalibrating = false
+            self.calibrator = nil
+            self.recenter()
+            self.basePoint = self.currentCursor()
+            self.blinkDetector.reset()
+            self.headGesture.reset()
+            if let model {
+                self.gazeModel = model
+                self.gazeSamples = []
+                self.gazeStatus = "พร้อมใช้ — มองเป้าแล้วขยับหัว"
+            } else {
+                self.gazeStatus = self.gazeModel == nil
+                    ? "คาลิเบรตไม่สำเร็จ — ลองใหม่โดยให้กล้องเห็นหน้าชัดๆ"
+                    : "คาลิเบรตไม่สำเร็จ — ยังใช้ค่าเดิมอยู่"
+            }
+        }
+        self.calibrator = calibrator
+        calibrator.start()
+    }
+
+    /// เปิดกล้องเฉพาะตอนที่ใช้จริง
+    private func updateGazeCamera() {
+        guard isRunning, mode == .head, eyeTrackingEnabled else {
+            if gazeCameraOn { gazeCamera.stop() }
+            gazeCameraOn = false
+            gazeSamples = []
+            blinkDetector.reset()
+            return
+        }
+        guard !gazeCameraOn else { return }
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            gazeCameraOn = true
+            gazeCamera.onFrame = { [weak self] features, openness in
+                if let features { self?.receiveGaze(features) }
+                if let openness { self?.receiveEyeOpenness(openness) }
+            }
+            gazeCamera.start()
+            if gazeModel == nil { gazeStatus = "กล้องเปิดแล้ว — กดคาลิเบรตก่อนใช้" }
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { @Sendable [weak self] _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.updateGazeCamera() }
+                }
+            }
+        default:
+            gazeStatus = "กรุณาอนุญาตกล้องใน Privacy & Security แล้วเปิดแอปใหม่"
+        }
+    }
+
+    private func receiveGaze(_ features: [Double]) {
+        if isCalibrating { calibrator?.receive(features) }
+        guard !isCalibrating, let gazeModel else { return }
+        let now = Date()
+        gazeSamples.append((now, gazeModel.predict(features)))
+        gazeSamples.removeAll { now.timeIntervalSince($0.time) > gazeMaxAge }
+    }
+
+    private func receiveEyeOpenness(_ openness: Double) {
+        guard blinkClickEnabled, !isCalibrating else { return }
+        let now = Date()
+        let event = blinkDetector.update(openness: openness, at: now)
+        let threshold = blinkDetector.closeThreshold ?? 0
+        let state = blinkDetector.isClosed ? "ปิด" : "เปิด"
+        blinkReading = String(format: "ตา%@: %.2f (ปิดเมื่อต่ำกว่า %.2f)", state, openness, threshold)
+        blinkLog.notice("open=\(openness, format: .fixed(precision: 3), privacy: .public) limit=\(threshold, format: .fixed(precision: 3), privacy: .public) closed=\(self.blinkDetector.isClosed, privacy: .public)")
+
+        guard let event else { return }
+        let name = event == .doubleBlink ? "double" : "long"
+        guard now.timeIntervalSince(headGesture.lastMotion) >= blinkHeadStill else {
+            blinkLog.notice("event=\(name, privacy: .public) ignored=head-moving")
+            gazeStatus = "จับการกะพริบได้ แต่ไม่นับเพราะหัวเพิ่งขยับ"
+            return
+        }
+        guard now >= pausedUntil else {
+            blinkLog.notice("event=\(name, privacy: .public) ignored=paused")
+            gazeStatus = "จับการกะพริบได้ แต่ไม่นับเพราะเพิ่งใช้ trackpad"
+            return
+        }
+        guard let p = currentCursor() else { return }
+        blinkLog.notice("event=\(name, privacy: .public) clicked")
+
+        click(at: p, button: event == .doubleBlink ? .left : .right)
+        // ให้เคอร์เซอร์อยู่ตรงจุดที่คลิก แล้วขยับต่อจากมุมหัวตอนนี้ ไม่กระโดดกลับ
+        basePoint = p
+        refYaw = nil
+        recentPoints = []
+        gazeStatus = event == .doubleBlink
+            ? "ล่าสุด: กะพริบ 2 ครั้ง → คลิกซ้าย"
+            : "ล่าสุด: หลับตาค้าง → คลิกขวา"
+    }
+
+    /// จุดกึ่งกลางของจุดมองล่าสุด ค่าจากกล้องแกว่งมาก ใช้ค่ากลางเพื่อตัดค่าที่กระโดดผิดปกติ
+    private func currentGazePoint() -> CGPoint? {
+        let now = Date()
+        let recent = gazeSamples.filter { now.timeIntervalSince($0.time) <= gazeMaxAge }
+        guard recent.count >= gazeMinSamples else { return nil }
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let xs = recent.map(\.point.x).sorted()
+        let ys = recent.map(\.point.y).sorted()
+        // ช่วงกลาง 50% ของจุดมอง ถ้ากว้างเกินไปแปลว่าตากำลังกวาด หรือกล้องอ่านไม่นิ่ง
+        let spreadX = xs[xs.count * 3 / 4] - xs[xs.count / 4]
+        let spreadY = ys[ys.count * 3 / 4] - ys[ys.count / 4]
+        guard hypot(spreadX, spreadY) <= gazeMaxSpread else { return nil }
+        let x = xs[xs.count / 2]
+        let y = ys[ys.count / 2]
+        return CGPoint(x: min(max(x, bounds.minX), bounds.maxX - 1),
+                       y: min(max(y, bounds.minY), bounds.maxY - 1))
+    }
+
+    /// กระโดดตอนเริ่มขยับหัวเท่านั้น เคอร์เซอร์จึงไม่วิ่งตามเวลาแค่กวาดตาอ่านจอ
+    private func jumpToGazeIfNeeded(yaw: Double, pitch: Double) {
+        guard eyeTrackingEnabled else { return }
+        let now = Date()
+        guard let moved = headGesture.update(yaw: yaw, pitch: pitch, at: now),
+              now.timeIntervalSince(lastGazeJump) >= gazeCooldown,
+              let gaze = currentGazePoint(), let cursor = currentCursor(),
+              hypot(gaze.x - cursor.x, gaze.y - cursor.y) >= gazeMinJump else { return }
+
+        // ต้องหันไปทางเดียวกับจุดที่มอง ถ้าสวนทางแปลว่าจุดมองน่าจะผิด หรือตั้งใจเล็งเอง
+        let headX = (invertX ? moved.dYaw : -moved.dYaw)
+        let headY = (invertY ? moved.dPitch : -moved.dPitch)
+        guard headX * Double(gaze.x - cursor.x) + headY * Double(gaze.y - cursor.y) > 0 else { return }
+
+        // เริ่มเล็งต่อจากจุดที่มอง ด้วยมุมหัวตอนนี้
+        lastGazeJump = now
+        basePoint = gaze
+        refYaw = yaw
+        refPitch = pitch
+        sx = 0; sy = 0
+        recentPoints = []
+    }
+
     // MARK: - แปลงมุมหัวเป็นตำแหน่งเมาส์
 
     private func handle(yaw: Double, pitch: Double) {
-        guard isRunning else { return }
+        guard isRunning, !isCalibrating else { return }
 
         // ระหว่างใช้ trackpad ไม่ยุ่งกับเคอร์เซอร์
         if Date() < pausedUntil { return }
@@ -462,6 +641,8 @@ final class HeadTracker: NSObject, ObservableObject {
             sx = 0; sy = 0
         }
 
+        jumpToGazeIfNeeded(yaw: yaw, pitch: pitch)
+
         if refYaw == nil {
             refYaw = yaw
             refPitch = pitch
@@ -472,10 +653,11 @@ final class HeadTracker: NSObject, ObservableObject {
 
         let bounds = CGDisplayBounds(CGMainDisplayID())
         let base = basePoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        let p = CGPoint(
-            x: min(max(base.x + CGFloat(sx) * bounds.width / 2, bounds.minX), bounds.maxX - 1),
-            y: min(max(base.y + CGFloat(sy) * bounds.height / 2, bounds.minY), bounds.maxY - 1)
-        )
+        let offset = CGSize(width: CGFloat(sx) * bounds.width / 2,
+                            height: CGFloat(sy) * bounds.height / 2)
+        let fit = fitCursor(base: base, offset: offset, in: bounds)
+        let p = fit.point
+        basePoint = fit.base
         moveMouse(to: p)
         let now = Date()
         recentPoints.append((now, p))
@@ -483,15 +665,16 @@ final class HeadTracker: NSObject, ObservableObject {
         if dwellEnabled { checkDwell(at: p) }
     }
 
-    /// แปลงมุมที่ต่างจากจุดอ้างอิงเป็นค่า -1...1 เก็บไว้ใน sx, sy
+    /// แปลงมุมที่ต่างจากจุดอ้างอิงเป็นจำนวนครึ่งจอ เก็บไว้ใน sx, sy
+    /// ไม่จำกัดที่ 1 เพราะจุดอ้างอิงอาจอยู่ไกลจากกลางจอ ทำให้ไปไม่ถึงขอบอีกด้าน
     private func updateDeflection(yaw: Double, pitch: Double) {
         let dYaw = angleDiff(yaw, refYaw!) * 180 / .pi
         let dPitch = (pitch - refPitch!) * 180 / .pi
 
         // หันซ้าย = yaw เป็นบวก → เคอร์เซอร์ไปซ้าย
-        var nx = clamp(-dYaw / range)
+        var nx = -dYaw / range
         // แกนตั้งใช้ช่วงแคบกว่า เพราะก้ม-เงยได้น้อยกว่าหันข้าง
-        var ny = clamp(-dPitch / (range * 0.6))
+        var ny = -dPitch / (range * 0.6)
         if invertX { nx = -nx }
         if invertY { ny = -ny }
 
@@ -623,8 +806,6 @@ final class HeadTracker: NSObject, ObservableObject {
     }
 
     // MARK: - ตัวช่วย
-
-    private func clamp(_ v: Double) -> Double { max(-1, min(1, v)) }
 
     private func angleDiff(_ a: Double, _ b: Double) -> Double {
         var d = a - b

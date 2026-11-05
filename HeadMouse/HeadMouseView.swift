@@ -28,6 +28,19 @@ struct HeadMouseView: View {
 
             if t.mode == .joystick {
                 Toggle("ใช้เฉพาะหูฟังขวา (หยุดเมื่อระบบส่งข้างซ้าย)", isOn: $t.rightBudOnly)
+            } else {
+                Toggle("ใช้ Eye tracking ด้วย (เปิดกล้อง)", isOn: $t.eyeTrackingEnabled)
+                if t.eyeTrackingEnabled {
+                    Button("คาลิเบรตสายตา") { t.calibrateGaze() }
+                        .disabled(!t.isRunning || t.isCalibrating)
+                    Toggle("กะพริบ 2 ครั้ง = คลิกซ้าย, หลับตาค้าง 2 วิ = คลิกขวา", isOn: $t.blinkClickEnabled)
+                    if t.blinkClickEnabled && t.isRunning {
+                        Text(t.blinkReading.isEmpty ? "กล้องยังอ่านค่าตาไม่ได้" : t.blinkReading)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Text(t.isRunning ? t.gazeStatus : "กดเริ่มก่อน แล้วจึงคาลิเบรต")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             VStack(alignment: .leading) {
                 Text(t.mode == .joystick
