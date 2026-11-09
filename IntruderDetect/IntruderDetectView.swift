@@ -1,0 +1,317 @@
+import SwiftUI
+import AVFoundation
+
+/// หน้าตั้งค่า IntruderDetect: เริ่มต้นใช้งาน → ลงทะเบียนหน้า → ทดสอบ → เปิดใช้
+struct IntruderDetectView: View {
+    @ObservedObject var d: IntruderDetector
+    @ObservedObject var notifier: Notifier
+    @State private var pose = IntruderDetector.poses[0]
+    @State private var showSettings = false
+    @State private var showNotifier = false
+    @State private var testResult: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                IntruderBadge(d: d, notifier: notifier)
+                Text(d.statusText).font(.caption).foregroundStyle(.secondary)
+            }
+            if d.health == .running && notifier.health == .error {
+                Label("ล็อคได้ แต่ส่งแจ้งเตือนมีปัญหา: \(notifier.healthText)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+
+            if !setupDone { onboarding; Divider() }
+
+            Toggle("เปิดใช้งาน (ล็อคจอเมื่อเจอคนอื่น)", isOn: $d.enabled)
+                .disabled(!d.hasEnoughFaces && !d.enabled)
+            Picker("การใช้กล้อง", selection: $d.mode) {
+                ForEach(IntruderDetector.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text(d.mode == .economy
+                 ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ — ไฟกล้องติดแค่ไม่กี่วินาที"
+                 : "เปิดกล้องตลอด — จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
+                .font(.caption2).foregroundStyle(.secondary)
+            Text("โมเดล: \(d.engineName)").font(.caption2).foregroundStyle(.secondary)
+            if let reason = d.engineFallback {
+                Text(reason).font(.caption2).foregroundStyle(.orange)
+            }
+
+            Divider()
+            enrollment
+            Divider()
+            testing
+            Divider()
+
+            DisclosureGroup("ตั้งค่าการตรวจ", isExpanded: $showSettings) { settings }
+            DisclosureGroup(isExpanded: $showNotifier) {
+                NotifierView(notifier: notifier, imessage: notifier.imessage, discord: notifier.discord)
+                    .padding(.top, 4)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("การแจ้งเตือน (\(channelSummary))")
+                    NotifierBadge(notifier: notifier)
+                }
+            }
+
+            if let event = d.lastEvent {
+                Text(event).font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = d.lastError {
+                HStack {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.red)
+                    Button("ล้าง") { d.clearError() }.buttonStyle(.link).font(.caption)
+                }
+            }
+            Button("เปิดโฟลเดอร์รูปผู้บุกรุก") { d.openPhotosFolder() }
+                .buttonStyle(.link)
+        }
+        .onAppear { d.refreshPermissions() }
+    }
+
+    private var channelSummary: String {
+        let names = notifier.channels.filter(\.isEnabled).map(\.name)
+        return names.isEmpty ? "ไม่ได้เลือก" : names.joined(separator: " + ")
+    }
+
+    // MARK: - เริ่มต้นใช้งาน
+
+    private var setupDone: Bool {
+        d.cameraAuth == .authorized && d.hasAccessibility && notifier.health != .notConfigured
+            && d.hasEnoughFaces && d.testedOK
+    }
+
+    private var onboarding: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("เริ่มต้นใช้งาน").font(.subheadline.weight(.semibold))
+            step(1, "สิทธิ์กล้อง", done: d.cameraAuth == .authorized) {
+                if !d.hasCamera {
+                    Text("ไม่พบกล้อง — ต่อกล้องก่อน").font(.caption).foregroundStyle(.orange)
+                } else if d.cameraAuth == .notDetermined {
+                    Button("ขอสิทธิ์") { d.requestCamera() }
+                } else {
+                    Button("เปิด System Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")!)
+                    }
+                }
+            }
+            step(2, "สิทธิ์ Accessibility (กด ⌃⌘Q)", done: d.hasAccessibility) {
+                HStack {
+                    Button("ขอสิทธิ์") { ScreenLock.requestAccessibility() }
+                    Button("เปิด Settings") { ScreenLock.openAccessibilitySettings() }
+                }
+            }
+            step(3, "ช่องทางแจ้งเตือน", done: notifier.health != .notConfigured) {
+                Button("ตั้งค่าการแจ้งเตือน") { showNotifier = true }
+            }
+            step(4, "ลงทะเบียนหน้า (อย่างน้อย \(IntruderDetector.minimumPoses) ท่า)", done: d.hasEnoughFaces) {
+                Text("ใช้ส่วน \"หน้าของฉัน\" ด้านล่าง").font(.caption).foregroundStyle(.secondary)
+            }
+            step(5, "ทดสอบ: เปิดโหมดทดสอบให้ระบบจำหน้าเราได้", done: d.testedOK) {
+                EmptyView()
+            }
+        }
+    }
+
+    private func step<Content: View>(_ n: Int, _ title: String, done: Bool,
+                                     @ViewBuilder action: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("\(n). \(title)", systemImage: done ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(done ? .green : .primary)
+                .font(.caption)
+            if !done { action().padding(.leading, 22).controlSize(.small) }
+        }
+    }
+
+    // MARK: - ลงทะเบียนหน้า
+
+    private var enrollment: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("หน้าของฉัน").font(.subheadline.weight(.semibold))
+            if let counts = d.profile?.countsByLabel, !counts.isEmpty {
+                ForEach(counts, id: \.label) { item in
+                    HStack {
+                        Image(systemName: "person.crop.circle.badge.checkmark").foregroundStyle(.green)
+                        Text("\(item.label) (\(item.count))").font(.caption)
+                        Spacer()
+                        Button { d.deleteLabel(item.label) } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.borderless)
+                            .disabled(d.enrolling != nil)
+                    }
+                }
+            } else {
+                Text("ยังไม่ได้ลงทะเบียน — เก็บเป็นตัวเลขเข้ารหัสในเครื่องนี้เท่านั้น ไม่เก็บรูป")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if let job = d.enrolling {
+                preview
+                Text(d.enrollMessage ?? "").font(.caption)
+                Button("ยกเลิก") { d.cancelEnrollment() }
+                    .help("เหลืออีก \(job.remaining) ภาพ")
+            } else {
+                HStack {
+                    Picker("", selection: $pose) {
+                        ForEach(IntruderDetector.poses, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    Button("บันทึกท่านี้") { d.startEnrollment(pose) }
+                        .disabled(d.cameraAuth != .authorized || !d.hasCamera)
+                }
+                if let message = d.enrollMessage {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                if d.profile != nil {
+                    Button("ลบหน้าทั้งหมด", role: .destructive) { d.deleteAllFaces() }
+                        .buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+    }
+
+    // MARK: - ทดสอบ
+
+    private var testing: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("โหมดทดสอบ (แสดงผลสด ไม่ล็อคจริง)", isOn: $d.dryRun)
+                .disabled(d.cameraAuth != .authorized || !d.hasCamera)
+            if d.dryRun {
+                preview
+                if d.readings.isEmpty {
+                    Text("ไม่มีหน้า").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(d.readings) { r in
+                    HStack {
+                        Circle().fill(color(r.kind)).frame(width: 8, height: 8)
+                        Text(title(r.kind)).font(.caption.weight(.medium))
+                        Text(r.similarity.map { String(format: "ความเหมือน %.2f", $0) } ?? "—")
+                            .font(.caption.monospacedDigit())
+                        Text(r.facing ? "มองจอ" : "หันไปทางอื่น").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Text("เกณฑ์เจ้าของ ≥ \(String(format: "%.2f", d.threshold)) · จะล็อคแล้ว \(d.dryRunTriggers) ครั้ง")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text(String(format: "ความสว่าง %.2f · ความต่างแสง %.2f", d.brightness, d.contrast)
+                     + (d.cameraBlocked ? " · กล้องถูกบัง/มืดเกิน" : ""))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(d.cameraBlocked ? .orange : .secondary)
+                Text(String(format: "ไม่เห็นหน้ามา %.0f วิ · แตะเครื่องล่าสุด %.0f วิที่แล้ว", d.noFaceFor, d.idleSeconds))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("ส่งแจ้งเตือนทดสอบ") {
+                    testResult = "กำลังส่ง…"
+                    Task { testResult = await d.sendTestAlert() ? "ส่งแล้ว" : (notifier.lastError ?? "ส่งไม่สำเร็จ — เข้าคิวรอส่งใหม่") }
+                }
+                .disabled(notifier.health == .notConfigured)
+                if let testResult { Text(testResult).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    /// ภาพจากกล้องพร้อมกรอบหน้า (เขียว = เจ้าของ, แดง = คนอื่น, เทา = ยังไม่รู้)
+    @ViewBuilder private var preview: some View {
+        if let image = d.preview {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .overlay {
+                    GeometryReader { geo in
+                        ForEach(d.readings) { r in
+                            Rectangle()
+                                .stroke(color(r.kind), lineWidth: 2)
+                                .frame(width: r.box.width * geo.size.width, height: r.box.height * geo.size.height)
+                                .position(x: r.box.midX * geo.size.width, y: (1 - r.box.midY) * geo.size.height)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else {
+            RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { ProgressView().controlSize(.small) }
+        }
+    }
+
+    private func color(_ kind: FaceReading.Kind) -> Color {
+        switch kind { case .owner: .green; case .stranger: .red; case .unknown: .gray }
+    }
+
+    private func title(_ kind: FaceReading.Kind) -> String {
+        switch kind { case .owner: "เจ้าของ"; case .stranger: "คนอื่น"; case .unknown: "ยังไม่รู้" }
+    }
+
+    // MARK: - ตั้งค่า
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading) {
+                Text("เกณฑ์ความเหมือนของเจ้าของ: \(d.threshold, specifier: "%.2f")")
+                Slider(value: $d.threshold, in: 0.2...0.95)
+                Text("สูง = เข้มงวด (เราอาจโดนล็อคเอง) · ต่ำ = หลวม (คนอื่นอาจผ่าน) ดูค่าจริงในโหมดทดสอบ")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Stepper("เจอคนอื่นติดกัน \(d.framesRequired) เฟรมจึงล็อค", value: $d.framesRequired, in: 1...10)
+            if d.mode == .economy {
+                VStack(alignment: .leading) {
+                    Text("ไม่มีใครแตะเครื่อง \(Int(d.awaySeconds)) วิ = ถือว่าห่างไป (กลับมาแตะเมื่อไรจะเช็กหน้า)")
+                    Slider(value: $d.awaySeconds, in: 5...60, step: 5)
+                }
+                VStack(alignment: .leading) {
+                    Text(d.spotCheckMinutes < 1 ? "ไม่สุ่มเช็กระหว่างใช้งาน" : "สุ่มเช็กหน้าทุก \(Int(d.spotCheckMinutes)) นาทีระหว่างใช้งาน")
+                    Slider(value: $d.spotCheckMinutes, in: 0...10, step: 1)
+                }
+            } else {
+                VStack(alignment: .leading) {
+                    Text("ตรวจทุก \(d.interval, specifier: "%.1f") วินาที")
+                    Slider(value: $d.interval, in: 0.5...3, step: 0.5)
+                }
+            }
+            Toggle("นับเฉพาะคนที่มองจอ", isOn: $d.facingOnly)
+            Toggle("เจอทั้งเจ้าของและคนอื่นพร้อมกันก็ล็อค", isOn: $d.lockWhenBoth)
+
+            Divider()
+            Toggle("กล้องถูกบัง (มือปิด/เทปแปะ) + มีคนแตะเครื่อง → ล็อคทันที", isOn: $d.lockWhenBlocked)
+            Toggle("ไม่เห็นหน้า + มีคนแตะเครื่อง → ล็อค", isOn: $d.lockWhenNoFace)
+            if d.lockWhenNoFace {
+                Text("ไม่เห็นหน้าต่อเนื่อง \(Int(d.noFaceSeconds)) วินาที (น้อย = เราอาจโดนล็อคตอนก้มหน้า)")
+                Slider(value: $d.noFaceSeconds, in: 1...15, step: 1)
+            }
+            if d.mode == .continuous {
+                Toggle("ไม่เห็นหน้าใครนานเกินกำหนดก็ล็อค (แม้ไม่มีใครแตะ)", isOn: $d.lockWhenAbsent)
+                if d.lockWhenAbsent {
+                    Text("ไม่เห็นใคร \(Int(d.absentSeconds)) วินาที")
+                    Slider(value: $d.absentSeconds, in: 10...600, step: 10)
+                }
+            }
+            Divider()
+            VStack(alignment: .leading) {
+                Text(d.notifyCooldown < 1 ? "แจ้งเตือนทุกครั้ง" : "แจ้งเตือนไม่เกิน 1 ครั้ง / \(Int(d.notifyCooldown / 60)) นาที")
+                Slider(value: $d.notifyCooldown, in: 0...1800, step: 60)
+            }
+        }
+        .font(.caption)
+        .padding(.top, 4)
+    }
+}
+
+/// เทา = ปิด, เขียว = เฝ้าดูอยู่, ฟ้า = โหมดทดสอบ, แดง ⚠︎ = มีปัญหา (สิทธิ์หาย/ยังไม่ลงทะเบียน/ล็อคไม่สำเร็จ)
+/// ส้ม ⚠︎ = ล็อคได้แต่ส่งแจ้งเตือนมีปัญหา
+struct IntruderBadge: View {
+    @ObservedObject var d: IntruderDetector
+    @ObservedObject var notifier: Notifier
+
+    var body: some View {
+        switch d.health {
+        case .off: Circle().fill(Color.secondary.opacity(0.3)).frame(width: 8, height: 8)
+        case .running where notifier.health == .error:
+            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+        case .running: Circle().fill(Color.green).frame(width: 8, height: 8)
+        case .dryRun: Circle().fill(Color.blue).frame(width: 8, height: 8)
+        case .problem:
+            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
+        }
+    }
+}

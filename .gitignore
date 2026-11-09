@@ -2,3 +2,13 @@
 .claude/settings.local.json
 .vscode/
 *.app/
+
+# ข้อมูลผู้ใช้ — แอปเก็บไว้ที่ ~/Library/Application Support/MyTools/ อยู่แล้ว
+# กันไว้เผื่อมีใครคัดลอกเข้ามาในโปรเจกต์
+Notifier/Outbox/
+queue.json
+Intruders/
+faces.bin
+*.faceprint
+*.embeddings
+.env

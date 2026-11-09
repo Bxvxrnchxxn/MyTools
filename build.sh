@@ -36,7 +36,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSMotionUsageDescription</key>
     <string>ใช้การหมุนศีรษะจาก AirPods เพื่อคุมเมาส์</string>
     <key>NSCameraUsageDescription</key>
-    <string>ใช้กล้องจับตำแหน่งสายตา เพื่อพาเคอร์เซอร์ไปใกล้จุดที่มอง ภาพประมวลผลในเครื่องเท่านั้น</string>
+    <string>HeadMouse ใช้กล้องจับตำแหน่งสายตา และ IntruderDetect ใช้ตรวจว่าคนหน้าเครื่องเป็นเจ้าของหรือไม่ ภาพประมวลผลในเครื่องเท่านั้น</string>
+    <key>NSContactsUsageDescription</key>
+    <string>อ่านเบอร์และอีเมลจาก My Card เพื่อให้เลือกเป็นผู้รับแจ้งเตือน ไม่มีการบันทึกหรือส่งรายชื่อออกไป</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>สั่งแอป Messages ให้ส่งแจ้งเตือน iMessage เข้ามือถือของคุณ</string>
 </dict>
 </plist>
 PLIST

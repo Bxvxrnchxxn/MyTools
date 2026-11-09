@@ -22,6 +22,15 @@ final class ToolBox: ObservableObject {
     // ตัวทำงานของแต่ละเครื่องมือ (อยู่ตลอดที่แอปเปิด แม้ปิดเมนูไปแล้ว)
     let headTracker = HeadTracker()
 
+    // บริการกลางที่เครื่องมือไหนก็ใช้ได้
+    let notifier = Notifier()   // ส่งแจ้งเตือนเข้ามือถือ: await notifier.send(text:imageData:)
+
+    lazy var intruderDetector = IntruderDetector(notifier: notifier)
+
+    init() {
+        _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
+    }
+
     var tools: [ToolEntry] {
         [
             ToolEntry(
@@ -31,6 +40,15 @@ final class ToolBox: ObservableObject {
                 icon: "airpodspro",
                 badge: { AnyView(RunningBadge(source: self.headTracker) { $0.isRunning }) },
                 panel: { AnyView(HeadMouseView().environmentObject(self.headTracker)) }
+            ),
+            // Notifier ไม่มีหน้าของตัวเองในรายการ — เครื่องมือที่ใช้แจ้งเตือนฝัง NotifierView ไว้ในหน้าของตัวเอง
+            ToolEntry(
+                id: "intruderdetect",
+                name: "IntruderDetect",
+                subtitle: "คนอื่นมานั่งหน้าเครื่อง → ล็อคจอ + ถ่ายรูป + แจ้งเตือน",
+                icon: "person.badge.shield.checkmark",
+                badge: { AnyView(IntruderBadge(d: self.intruderDetector, notifier: self.notifier)) },
+                panel: { AnyView(IntruderDetectView(d: self.intruderDetector, notifier: self.notifier)) }
             ),
             // เพิ่มเครื่องมือใหม่ตรงนี้ ↓
         ]
