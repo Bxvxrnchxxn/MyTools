@@ -14,28 +14,31 @@ struct MyToolsApp: App {
     }
 }
 
-/// หน้าหลัก: รายการเครื่องมือ → กดเข้าไปดูหน้าของเครื่องมือนั้น
+/// หน้าหลัก: รายการเครื่องมือ → หน้าของเครื่องมือ → ⚙️ รายการหมวดตั้งค่า → หน้าหมวดนั้น
 struct HubView: View {
     @EnvironmentObject var box: ToolBox
     @State private var selectedID: String?
+    @State private var showingSettings = false
+    @State private var pageID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let id = selectedID, let tool = box.tools.first(where: { $0.id == id }) {
-                // หน้าของเครื่องมือ
-                HStack {
-                    Button {
-                        selectedID = nil
-                    } label: {
-                        Label("กลับ", systemImage: "chevron.left")
-                    }
-                    .buttonStyle(.borderless)
-                    Spacer()
-                    Label(tool.name, systemImage: tool.icon)
-                        .font(.headline)
-                }
+                header(tool)
                 Divider()
-                tool.panel()
+                if showingSettings {
+                    if let page = tool.settings.first(where: { $0.id == pageID }) {
+                        page.content()
+                    } else {
+                        settingsList(tool)
+                    }
+                } else {
+                    tool.panel()
+                        .environment(\.openSettingsPage) { id in
+                            showingSettings = true
+                            pageID = id
+                        }
+                }
             } else {
                 // รายการเครื่องมือ
                 Text("เครื่องมือของฉัน").font(.headline)
@@ -53,6 +56,84 @@ struct HubView: View {
         }
         .padding()
         .frame(width: 320)
+    }
+
+    /// แถบบน: ปุ่มกลับ · ชื่อหน้า · ฟันเฟือง (เฉพาะหน้าหลักของเครื่องมือที่มีหมวดตั้งค่า)
+    private func header(_ tool: ToolEntry) -> some View {
+        let page = tool.settings.first(where: { $0.id == pageID })
+        return HStack {
+            Button(action: goBack) {
+                Label("กลับ", systemImage: "chevron.left")
+            }
+            .buttonStyle(.borderless)
+            Spacer()
+            if showingSettings, let page {
+                Label(page.title, systemImage: page.icon).font(.headline)
+            } else if showingSettings {
+                Label("ตั้งค่า \(tool.name)", systemImage: "gearshape").font(.headline)
+            } else {
+                Label(tool.name, systemImage: tool.icon).font(.headline)
+                if !tool.settings.isEmpty {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("ตั้งค่า")
+                }
+            }
+        }
+    }
+
+    /// รายการหมวดตั้งค่าของเครื่องมือ
+    private func settingsList(_ tool: ToolEntry) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(tool.settings) { page in
+                Button {
+                    pageID = page.id
+                } label: {
+                    SettingsRow(page: page)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// ย้อนกลับทีละชั้น: หน้าหมวด → รายการหมวด → หน้าเครื่องมือ → รายการเครื่องมือ
+    private func goBack() {
+        if pageID != nil {
+            pageID = nil
+        } else if showingSettings {
+            showingSettings = false
+        } else {
+            selectedID = nil
+        }
+    }
+}
+
+/// แถวหนึ่งในรายการหมวดตั้งค่า
+struct SettingsRow: View {
+    let page: SettingsPage
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: page.icon)
+                .frame(width: 24)
+                .foregroundStyle(.secondary)
+            Text(page.title)
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(hovering ? Color.primary.opacity(0.08) : Color.clear)
+        )
+        .onHover { hovering = $0 }
     }
 }
 

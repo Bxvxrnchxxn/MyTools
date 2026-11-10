@@ -1,14 +1,11 @@
 import SwiftUI
 import AVFoundation
 
-/// หน้าตั้งค่า IntruderDetect: เริ่มต้นใช้งาน → ลงทะเบียนหน้า → ทดสอบ → เปิดใช้
+/// หน้าหลักของ IntruderDetect — สถานะ, เริ่มต้นใช้งาน, เปิด/ปิด, โหมดกล้อง (ค่าละเอียดอยู่ในหมวดตั้งค่า ⚙️)
 struct IntruderDetectView: View {
     @ObservedObject var d: IntruderDetector
     @ObservedObject var notifier: Notifier
-    @State private var pose = IntruderDetector.poses[0]
-    @State private var showSettings = false
-    @State private var showNotifier = false
-    @State private var testResult: String?
+    @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -33,27 +30,6 @@ struct IntruderDetectView: View {
                  ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ — ไฟกล้องติดแค่ไม่กี่วินาที"
                  : "เปิดกล้องตลอด — จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
                 .font(.caption2).foregroundStyle(.secondary)
-            Text("โมเดล: \(d.engineName)").font(.caption2).foregroundStyle(.secondary)
-            if let reason = d.engineFallback {
-                Text(reason).font(.caption2).foregroundStyle(.orange)
-            }
-
-            Divider()
-            enrollment
-            Divider()
-            testing
-            Divider()
-
-            DisclosureGroup("ตั้งค่าการตรวจ", isExpanded: $showSettings) { settings }
-            DisclosureGroup(isExpanded: $showNotifier) {
-                NotifierView(notifier: notifier, imessage: notifier.imessage, discord: notifier.discord)
-                    .padding(.top, 4)
-            } label: {
-                HStack(spacing: 6) {
-                    Text("การแจ้งเตือน (\(channelSummary))")
-                    NotifierBadge(notifier: notifier)
-                }
-            }
 
             if let event = d.lastEvent {
                 Text(event).font(.caption).foregroundStyle(.secondary)
@@ -69,11 +45,6 @@ struct IntruderDetectView: View {
                 .buttonStyle(.link)
         }
         .onAppear { d.refreshPermissions() }
-    }
-
-    private var channelSummary: String {
-        let names = notifier.channels.filter(\.isEnabled).map(\.name)
-        return names.isEmpty ? "ไม่ได้เลือก" : names.joined(separator: " + ")
     }
 
     // MARK: - เริ่มต้นใช้งาน
@@ -104,13 +75,13 @@ struct IntruderDetectView: View {
                 }
             }
             step(3, "ช่องทางแจ้งเตือน", done: notifier.health != .notConfigured) {
-                Button("ตั้งค่าการแจ้งเตือน") { showNotifier = true }
+                Button("ตั้งค่าการแจ้งเตือน") { openSettingsPage("notify") }
             }
             step(4, "ลงทะเบียนหน้า (อย่างน้อย \(IntruderDetector.minimumPoses) ท่า)", done: d.hasEnoughFaces) {
-                Text("ใช้ส่วน \"หน้าของฉัน\" ด้านล่าง").font(.caption).foregroundStyle(.secondary)
+                Button("ลงทะเบียนหน้า") { openSettingsPage("faces") }
             }
             step(5, "ทดสอบ: เปิดโหมดทดสอบให้ระบบจำหน้าเราได้", done: d.testedOK) {
-                EmptyView()
+                Button("ไปหน้าทดสอบ") { openSettingsPage("test") }
             }
         }
     }
@@ -124,12 +95,16 @@ struct IntruderDetectView: View {
             if !done { action().padding(.leading, 22).controlSize(.small) }
         }
     }
+}
 
-    // MARK: - ลงทะเบียนหน้า
+// MARK: - หมวด: ใบหน้าเจ้าของ
 
-    private var enrollment: some View {
+struct IntruderFacesSettings: View {
+    @ObservedObject var d: IntruderDetector
+    @State private var pose = IntruderDetector.poses[0]
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("หน้าของฉัน").font(.subheadline.weight(.semibold))
             if let counts = d.profile?.countsByLabel, !counts.isEmpty {
                 ForEach(counts, id: \.label) { item in
                     HStack {
@@ -145,9 +120,10 @@ struct IntruderDetectView: View {
                 Text("ยังไม่ได้ลงทะเบียน — เก็บเป็นตัวเลขเข้ารหัสในเครื่องนี้เท่านั้น ไม่เก็บรูป")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Text("ลงทะเบียนอย่างน้อย \(IntruderDetector.minimumPoses) ท่า").font(.caption2).foregroundStyle(.secondary)
 
             if let job = d.enrolling {
-                preview
+                IntruderPreview(d: d)
                 Text(d.enrollMessage ?? "").font(.caption)
                 Button("ยกเลิก") { d.cancelEnrollment() }
                     .help("เหลืออีก \(job.remaining) ภาพ")
@@ -170,22 +146,28 @@ struct IntruderDetectView: View {
             }
         }
     }
+}
 
-    // MARK: - ทดสอบ
+// MARK: - หมวด: ทดสอบ
 
-    private var testing: some View {
+struct IntruderTestSettings: View {
+    @ObservedObject var d: IntruderDetector
+    @ObservedObject var notifier: Notifier
+    @State private var testResult: String?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("โหมดทดสอบ (แสดงผลสด ไม่ล็อคจริง)", isOn: $d.dryRun)
                 .disabled(d.cameraAuth != .authorized || !d.hasCamera)
             if d.dryRun {
-                preview
+                IntruderPreview(d: d)
                 if d.readings.isEmpty {
                     Text("ไม่มีหน้า").font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(d.readings) { r in
                     HStack {
-                        Circle().fill(color(r.kind)).frame(width: 8, height: 8)
-                        Text(title(r.kind)).font(.caption.weight(.medium))
+                        Circle().fill(r.kind.color).frame(width: 8, height: 8)
+                        Text(r.kind.title).font(.caption.weight(.medium))
                         Text(r.similarity.map { String(format: "ความเหมือน %.2f", $0) } ?? "—")
                             .font(.caption.monospacedDigit())
                         Text(r.facing ? "มองจอ" : "หันไปทางอื่น").font(.caption2).foregroundStyle(.secondary)
@@ -208,49 +190,27 @@ struct IntruderDetectView: View {
                 .disabled(notifier.health == .notConfigured)
                 if let testResult { Text(testResult).font(.caption).foregroundStyle(.secondary) }
             }
+
+            Divider()
+            Text("โมเดล: \(d.engineName)").font(.caption2).foregroundStyle(.secondary)
+            if let reason = d.engineFallback {
+                Text(reason).font(.caption2).foregroundStyle(.orange)
+            }
         }
     }
+}
 
-    /// ภาพจากกล้องพร้อมกรอบหน้า (เขียว = เจ้าของ, แดง = คนอื่น, เทา = ยังไม่รู้)
-    @ViewBuilder private var preview: some View {
-        if let image = d.preview {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .overlay {
-                    GeometryReader { geo in
-                        ForEach(d.readings) { r in
-                            Rectangle()
-                                .stroke(color(r.kind), lineWidth: 2)
-                                .frame(width: r.box.width * geo.size.width, height: r.box.height * geo.size.height)
-                                .position(x: r.box.midX * geo.size.width, y: (1 - r.box.midY) * geo.size.height)
-                        }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-        } else {
-            RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay { ProgressView().controlSize(.small) }
-        }
-    }
+// MARK: - หมวด: การตรวจจับ
 
-    private func color(_ kind: FaceReading.Kind) -> Color {
-        switch kind { case .owner: .green; case .stranger: .red; case .unknown: .gray }
-    }
+struct IntruderDetectionSettings: View {
+    @ObservedObject var d: IntruderDetector
 
-    private func title(_ kind: FaceReading.Kind) -> String {
-        switch kind { case .owner: "เจ้าของ"; case .stranger: "คนอื่น"; case .unknown: "ยังไม่รู้" }
-    }
-
-    // MARK: - ตั้งค่า
-
-    private var settings: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading) {
                 Text("เกณฑ์ความเหมือนของเจ้าของ: \(d.threshold, specifier: "%.2f")")
                 Slider(value: $d.threshold, in: 0.2...0.95)
-                Text("สูง = เข้มงวด (เราอาจโดนล็อคเอง) · ต่ำ = หลวม (คนอื่นอาจผ่าน) ดูค่าจริงในโหมดทดสอบ")
+                Text("สูง = เข้มงวด (เราอาจโดนล็อคเอง) · ต่ำ = หลวม (คนอื่นอาจผ่าน) ดูค่าจริงในหมวดทดสอบ")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Stepper("เจอคนอื่นติดกัน \(d.framesRequired) เฟรมจึงล็อค", value: $d.framesRequired, in: 1...10)
@@ -270,9 +230,19 @@ struct IntruderDetectView: View {
                 }
             }
             Toggle("นับเฉพาะคนที่มองจอ", isOn: $d.facingOnly)
-            Toggle("เจอทั้งเจ้าของและคนอื่นพร้อมกันก็ล็อค", isOn: $d.lockWhenBoth)
+        }
+        .font(.caption)
+    }
+}
 
-            Divider()
+// MARK: - หมวด: เงื่อนไขการล็อค
+
+struct IntruderLockSettings: View {
+    @ObservedObject var d: IntruderDetector
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("เจอทั้งเจ้าของและคนอื่นพร้อมกันก็ล็อค", isOn: $d.lockWhenBoth)
             Toggle("กล้องถูกบัง (มือปิด/เทปแปะ) + มีคนแตะเครื่อง → ล็อคทันที", isOn: $d.lockWhenBlocked)
             Toggle("ไม่เห็นหน้า + มีคนแตะเครื่อง → ล็อค", isOn: $d.lockWhenNoFace)
             if d.lockWhenNoFace {
@@ -286,14 +256,67 @@ struct IntruderDetectView: View {
                     Slider(value: $d.absentSeconds, in: 10...600, step: 10)
                 }
             }
+        }
+        .font(.caption)
+    }
+}
+
+// MARK: - หมวด: การแจ้งเตือน
+
+struct IntruderNotifySettings: View {
+    @ObservedObject var d: IntruderDetector
+    @ObservedObject var notifier: Notifier
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NotifierView(notifier: notifier, imessage: notifier.imessage, discord: notifier.discord)
             Divider()
             VStack(alignment: .leading) {
                 Text(d.notifyCooldown < 1 ? "แจ้งเตือนทุกครั้ง" : "แจ้งเตือนไม่เกิน 1 ครั้ง / \(Int(d.notifyCooldown / 60)) นาที")
                 Slider(value: $d.notifyCooldown, in: 0...1800, step: 60)
             }
+            .font(.caption)
         }
-        .font(.caption)
-        .padding(.top, 4)
+    }
+}
+
+// MARK: - ส่วนที่ใช้ร่วมกัน
+
+/// ภาพจากกล้องพร้อมกรอบหน้า (เขียว = เจ้าของ, แดง = คนอื่น, เทา = ยังไม่รู้)
+struct IntruderPreview: View {
+    @ObservedObject var d: IntruderDetector
+
+    var body: some View {
+        if let image = d.preview {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .overlay {
+                    GeometryReader { geo in
+                        ForEach(d.readings) { r in
+                            Rectangle()
+                                .stroke(r.kind.color, lineWidth: 2)
+                                .frame(width: r.box.width * geo.size.width, height: r.box.height * geo.size.height)
+                                .position(x: r.box.midX * geo.size.width, y: (1 - r.box.midY) * geo.size.height)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else {
+            RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { ProgressView().controlSize(.small) }
+        }
+    }
+}
+
+private extension FaceReading.Kind {
+    var color: Color {
+        switch self { case .owner: .green; case .stranger: .red; case .unknown: .gray }
+    }
+
+    var title: String {
+        switch self { case .owner: "เจ้าของ"; case .stranger: "คนอื่น"; case .unknown: "ยังไม่รู้" }
     }
 }
 

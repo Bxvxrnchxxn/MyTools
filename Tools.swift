@@ -7,7 +7,29 @@ struct ToolEntry: Identifiable {
     let subtitle: String
     let icon: String                       // ชื่อ SF Symbol
     let badge: @MainActor () -> AnyView    // จุดสถานะในรายการ
-    let panel: @MainActor () -> AnyView    // หน้าตั้งค่าของเครื่องมือ
+    let panel: @MainActor () -> AnyView    // หน้าหลักของเครื่องมือ (ปุ่มเปิด/ปิด, สถานะ)
+    var settings: [SettingsPage] = []      // หมวดการตั้งค่า — มีอย่างน้อย 1 หมวดจะขึ้นปุ่มฟันเฟือง
+}
+
+/// หมวดหนึ่งในหน้าตั้งค่าของเครื่องมือ (กดฟันเฟือง → เลือกหมวด → เข้าหน้านี้)
+struct SettingsPage: Identifiable {
+    let id: String
+    let title: String
+    let icon: String                       // ชื่อ SF Symbol
+    let content: @MainActor () -> AnyView
+}
+
+/// ให้หน้าของเครื่องมือสั่งเปิดหมวดตั้งค่าได้เอง เช่น ปุ่มในขั้นตอนเริ่มต้นใช้งาน
+/// ใช้: @Environment(\.openSettingsPage) var openSettingsPage; openSettingsPage("faces")
+private struct OpenSettingsPageKey: EnvironmentKey {
+    static let defaultValue: @MainActor (String) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var openSettingsPage: @MainActor (String) -> Void {
+        get { self[OpenSettingsPageKey.self] }
+        set { self[OpenSettingsPageKey.self] = newValue }
+    }
 }
 
 /// ที่รวมเครื่องมือทั้งหมด
@@ -15,7 +37,7 @@ struct ToolEntry: Identifiable {
 /// ── วิธีเพิ่มเครื่องมือใหม่ ──
 /// 1. สร้างโฟลเดอร์ของเครื่องมือในโฟลเดอร์นี้ แล้วใส่ไฟล์ .swift ไว้ข้างใน (ดู HeadMouse/ เป็นตัวอย่าง)
 /// 2. ถ้าเครื่องมือต้องทำงานเบื้องหลัง ให้เพิ่มตัวแปรไว้ด้านล่าง (แบบ headTracker)
-/// 3. เพิ่ม ToolEntry หนึ่งก้อนในรายการ tools
+/// 3. เพิ่ม ToolEntry หนึ่งก้อนในรายการ tools — panel คือหน้าหลัก ส่วนค่าละเอียดแยกเป็น settings หลายหมวด
 /// 4. กด ⌘⇧B — build.sh จะคอมไพล์ทุกไฟล์ .swift ให้เอง
 @MainActor
 final class ToolBox: ObservableObject {
@@ -39,7 +61,18 @@ final class ToolBox: ObservableObject {
                 subtitle: "คุมเมาส์ด้วยการหันหัว (AirPods)",
                 icon: "airpodspro",
                 badge: { AnyView(RunningBadge(source: self.headTracker) { $0.isRunning }) },
-                panel: { AnyView(HeadMouseView().environmentObject(self.headTracker)) }
+                panel: { AnyView(HeadMouseView().environmentObject(self.headTracker)) },
+                settings: [
+                    SettingsPage(id: "control", title: "การควบคุม", icon: "cursorarrow.motionlines") {
+                        AnyView(HeadMouseControlSettings().environmentObject(self.headTracker))
+                    },
+                    SettingsPage(id: "click", title: "คลิกและเลื่อนหน้าจอ", icon: "cursorarrow.click") {
+                        AnyView(HeadMouseClickSettings().environmentObject(self.headTracker))
+                    },
+                    SettingsPage(id: "eye", title: "Eye tracking", icon: "eye") {
+                        AnyView(HeadMouseEyeSettings().environmentObject(self.headTracker))
+                    },
+                ]
             ),
             // Notifier ไม่มีหน้าของตัวเองในรายการ — เครื่องมือที่ใช้แจ้งเตือนฝัง NotifierView ไว้ในหน้าของตัวเอง
             ToolEntry(
@@ -48,7 +81,24 @@ final class ToolBox: ObservableObject {
                 subtitle: "คนอื่นมานั่งหน้าเครื่อง → ล็อคจอ + ถ่ายรูป + แจ้งเตือน",
                 icon: "person.badge.shield.checkmark",
                 badge: { AnyView(IntruderBadge(d: self.intruderDetector, notifier: self.notifier)) },
-                panel: { AnyView(IntruderDetectView(d: self.intruderDetector, notifier: self.notifier)) }
+                panel: { AnyView(IntruderDetectView(d: self.intruderDetector, notifier: self.notifier)) },
+                settings: [
+                    SettingsPage(id: "faces", title: "ใบหน้าเจ้าของ", icon: "person.crop.circle.badge.checkmark") {
+                        AnyView(IntruderFacesSettings(d: self.intruderDetector))
+                    },
+                    SettingsPage(id: "test", title: "ทดสอบ", icon: "testtube.2") {
+                        AnyView(IntruderTestSettings(d: self.intruderDetector, notifier: self.notifier))
+                    },
+                    SettingsPage(id: "detect", title: "การตรวจจับ", icon: "viewfinder") {
+                        AnyView(IntruderDetectionSettings(d: self.intruderDetector))
+                    },
+                    SettingsPage(id: "lock", title: "เงื่อนไขการล็อค", icon: "lock") {
+                        AnyView(IntruderLockSettings(d: self.intruderDetector))
+                    },
+                    SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
+                        AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
+                    },
+                ]
             ),
             // เพิ่มเครื่องมือใหม่ตรงนี้ ↓
         ]
