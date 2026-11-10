@@ -46,11 +46,17 @@ final class ToolBox: ObservableObject {
 
     // บริการกลางที่เครื่องมือไหนก็ใช้ได้
     let notifier = Notifier()   // ส่งแจ้งเตือนเข้ามือถือ: await notifier.send(text:imageData:)
+    let trackpad = TrackpadSensor()   // ข้อมูลนิ้วบนแทร็กแพด: trackpad.acquire("ชื่อ") / release("ชื่อ")
 
     lazy var intruderDetector = IntruderDetector(notifier: notifier)
 
+    let clipHistory = ClipHistory()
+
+    lazy var trackpadScale = TrackpadScale(sensor: trackpad)
+
     init() {
         _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
+        _ = trackpadScale      // เช็กสิทธิ์ Accessibility ตั้งแต่เปิดแอป (ยังไม่อ่านแทร็กแพดจนกว่าจะเปิดหน้าเครื่องชั่ง)
     }
 
     var tools: [ToolEntry] {
@@ -97,6 +103,41 @@ final class ToolBox: ObservableObject {
                     },
                     SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
                         AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
+                    },
+                ]
+            ),
+            ToolEntry(
+                id: "cliphistory",
+                name: "ClipHistory",
+                subtitle: "ประวัติคลิปบอร์ด (\(clipHistory.hotKey.display)) เก็บในเครื่องเท่านั้น",
+                icon: "doc.on.clipboard",
+                badge: { AnyView(ClipBadge(h: self.clipHistory)) },
+                panel: { AnyView(ClipHistoryView(h: self.clipHistory)) },
+                settings: [
+                    SettingsPage(id: "storage", title: "การเก็บประวัติ", icon: "clock.arrow.circlepath") {
+                        AnyView(ClipStorageSettings(h: self.clipHistory))
+                    },
+                    SettingsPage(id: "hotkey", title: "ปุ่มลัดและการวาง", icon: "keyboard") {
+                        AnyView(ClipHotKeySettings(h: self.clipHistory))
+                    },
+                ]
+            ),
+            ToolEntry(
+                id: "trackpadscale",
+                name: "TrackpadScale",
+                subtitle: "ชั่งของชิ้นเล็กบนแทร็กแพด Force Touch",
+                icon: "scalemass",
+                badge: { AnyView(TrackpadScaleBadge(scale: self.trackpadScale, sensor: self.trackpad)) },
+                panel: { AnyView(TrackpadScaleView(scale: self.trackpadScale, sensor: self.trackpad)) },
+                settings: [
+                    SettingsPage(id: "scale", title: "การชั่ง", icon: "scalemass") {
+                        AnyView(TrackpadScaleSettings(scale: self.trackpadScale))
+                    },
+                    SettingsPage(id: "calibration", title: "Calibration", icon: "dial.medium") {
+                        AnyView(TrackpadCalibrationSettings(scale: self.trackpadScale))
+                    },
+                    SettingsPage(id: "raw", title: "ค่าดิบ (ตรวจสอบเซนเซอร์)", icon: "waveform.path.ecg") {
+                        AnyView(TrackpadRawView(sensor: self.trackpad))
                     },
                 ]
             ),
