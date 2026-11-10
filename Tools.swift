@@ -49,6 +49,8 @@ final class ToolBox: ObservableObject {
 
     lazy var intruderDetector = IntruderDetector(notifier: notifier)
 
+    let clipHistory = ClipHistory()
+
     init() {
         _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
     }
@@ -97,6 +99,22 @@ final class ToolBox: ObservableObject {
                     },
                     SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
                         AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
+                    },
+                ]
+            ),
+            ToolEntry(
+                id: "cliphistory",
+                name: "ClipHistory",
+                subtitle: "ประวัติคลิปบอร์ด (\(clipHistory.hotKey.display)) เก็บในเครื่องเท่านั้น",
+                icon: "doc.on.clipboard",
+                badge: { AnyView(ClipBadge(h: self.clipHistory)) },
+                panel: { AnyView(ClipHistoryView(h: self.clipHistory)) },
+                settings: [
+                    SettingsPage(id: "storage", title: "การเก็บประวัติ", icon: "clock.arrow.circlepath") {
+                        AnyView(ClipStorageSettings(h: self.clipHistory))
+                    },
+                    SettingsPage(id: "hotkey", title: "ปุ่มลัดและการวาง", icon: "keyboard") {
+                        AnyView(ClipHotKeySettings(h: self.clipHistory))
                     },
                 ]
             ),
