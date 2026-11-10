@@ -15,3 +15,8 @@ faces.bin
 *.faceprint
 *.embeddings
 .env
+# ClipHistory (ข้อมูลจริงอยู่ที่ ~/Library/Application Support/MyTools/ClipHistory/)
+history.json
+ClipHistory/items/
+*.dat
+thumb.png
