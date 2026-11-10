@@ -1,6 +1,9 @@
 .DS_Store
 .claude/settings.local.json
-.vscode/
+# .vscode เก็บแค่ tasks.json (⌘⇧B = Build & Run) — clone ไปแล้วกดได้เลย
+.vscode/*
+!.vscode/tasks.json
+*/.vscode/
 *.app/
 
 # ข้อมูลผู้ใช้ — แอปเก็บไว้ที่ ~/Library/Application Support/MyTools/ อยู่แล้ว
