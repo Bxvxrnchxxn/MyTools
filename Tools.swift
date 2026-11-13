@@ -54,9 +54,13 @@ final class ToolBox: ObservableObject {
 
     lazy var trackpadScale = TrackpadScale(sensor: trackpad)
 
+    let batteries = BatteryMonitor(sources: BatteryMonitor.defaultSources())   // เริ่มอ่านแบตตั้งแต่เปิดแอป
+    lazy var batteryWidgets = DesktopWidgetManager(monitor: batteries)
+
     init() {
         _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
         _ = trackpadScale      // เช็กสิทธิ์ Accessibility ตั้งแต่เปิดแอป (ยังไม่อ่านแทร็กแพดจนกว่าจะเปิดหน้าเครื่องชั่ง)
+        _ = batteryWidgets     // วาง widget บนเดสก์ท็อปคืนตั้งแต่เปิดแอป
     }
 
     var tools: [ToolEntry] {
@@ -138,6 +142,25 @@ final class ToolBox: ObservableObject {
                     },
                     SettingsPage(id: "raw", title: "ค่าดิบ (ตรวจสอบเซนเซอร์)", icon: "waveform.path.ecg") {
                         AnyView(TrackpadRawView(sensor: self.trackpad))
+                    },
+                ]
+            ),
+            ToolEntry(
+                id: "batteries",
+                name: "Batteries",
+                subtitle: "แบตของ Mac, iPhone, iPad และ AirPods",
+                icon: "battery.75percent",
+                badge: { AnyView(BatteriesBadge(m: self.batteries)) },
+                panel: { AnyView(BatteriesView(m: self.batteries, widgets: self.batteryWidgets)) },
+                settings: [
+                    SettingsPage(id: "widgets", title: "Widget บนเดสก์ท็อป", icon: "square.grid.2x2") {
+                        AnyView(BatteryWidgetSettings(manager: self.batteryWidgets, monitor: self.batteries))
+                    },
+                    SettingsPage(id: "sources", title: "แหล่งข้อมูล", icon: "antenna.radiowaves.left.and.right") {
+                        AnyView(BatterySourcesSettings(m: self.batteries))
+                    },
+                    SettingsPage(id: "display", title: "การแสดงผล", icon: "eye") {
+                        AnyView(BatteryDisplaySettings(m: self.batteries))
                     },
                 ]
             ),

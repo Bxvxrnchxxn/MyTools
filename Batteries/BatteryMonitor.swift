@@ -1,0 +1,145 @@
+import Foundation
+
+/// รวมค่าแบตจากทุกแหล่ง แล้วจำค่าล่าสุดของแต่ละเครื่องไว้ใน UserDefaults
+/// (AirPods ตัดการเชื่อมต่อเองตอนอยู่ในเคส จึงต้องจำค่าเดิมพร้อมเวลา ไม่ลบแถวทิ้ง)
+@MainActor
+final class BatteryMonitor: ObservableObject {
+    enum Health { case empty, ok, low, problem }
+
+    /// แหล่งข้อมูลทั้งหมด: เพิ่มแหล่งใหม่ตรงนี้ที่เดียว ↓
+    static func defaultSources() -> [any BatterySource] {
+        [
+            MacSource(),
+            BluetoothSource(),
+            NearbySource(),
+        ]
+    }
+
+    /// แหล่ง BLE ใกล้ตัว (หน้าตั้งค่าใช้แสดงและเพิ่มเครื่อง)
+    var nearby: NearbySource? { sources.lazy.compactMap { $0 as? NearbySource }.first }
+
+    static let lowLevel = 20
+
+    struct SourceInfo: Identifiable {
+        let kind: BatterySourceKind
+        let title: String
+        let status: BatterySourceStatus
+        var id: String { title }
+    }
+
+    // MARK: การตั้งค่า (เก็บใน UserDefaults)
+
+    /// ข้อมูลเก่ากว่านี้ (ชั่วโมง) แสดงเป็นสีจาง
+    @Published var staleHours: Int { didSet { UserDefaults.standard.set(staleHours, forKey: Self.key("staleHours")) } }
+
+    // MARK: สถานะ
+
+    /// เครื่องละหนึ่งแถว (ถ้ามีหลายแหล่ง ใช้ค่าที่ใหม่กว่า) เรียงตามประเภท
+    @Published private(set) var devices: [BatteryReading] = []
+    @Published private(set) var sourceInfo: [SourceInfo] = []
+
+    private let sources: [any BatterySource]
+    private var stored: [String: BatteryReading] = [:]   // key = BatteryReading.id
+
+    init(sources: [any BatterySource]) {
+        self.sources = sources
+        staleHours = UserDefaults.standard.object(forKey: Self.key("staleHours")) as? Int ?? 6
+        stored = Self.loadStored()
+
+        for (index, source) in sources.enumerated() {
+            source.onChange = { [weak self] in self?.absorb(index) }
+        }
+        for source in sources { source.start() }
+        rebuild()
+    }
+
+    // MARK: ใช้ในหน้าจอ
+
+    func isStale(_ r: BatteryReading, now: Date = Date()) -> Bool {
+        now.timeIntervalSince(r.updatedAt) > Double(staleHours) * 3600
+    }
+
+    /// เครื่องที่แบตต่ำสุด (ใช้ค่าที่ยังไม่เก่าก่อน ถ้าไม่มีเลยค่อยใช้ค่าเก่า)
+    var lowest: BatteryReading? {
+        let withLevel = devices.filter { $0.lowestLevel != nil }
+        let fresh = withLevel.filter { !isStale($0) }
+        return (fresh.isEmpty ? withLevel : fresh).min { $0.lowestLevel! < $1.lowestLevel! }
+    }
+
+    /// ประเภทที่ควรมีแถวรอตั้งค่า (ยังไม่มีข้อมูลเลย)
+    var missingKinds: [BatteryDeviceKind] {
+        [.iphone, .ipad, .airpods].filter { kind in !devices.contains { $0.kind == kind } }
+    }
+
+    var problems: [SourceInfo] {
+        sourceInfo.filter { if case .problem = $0.status { true } else { false } }
+    }
+
+    var health: Health {
+        if !problems.isEmpty { return .problem }
+        guard let level = lowest?.lowestLevel else { return .empty }
+        return level < Self.lowLevel ? .low : .ok
+    }
+
+    /// ลบค่าที่จำไว้ทั้งหมด (แหล่งที่อ่านสดอยู่จะเติมกลับมาเอง)
+    func forgetAll() {
+        stored = [:]
+        for index in sources.indices { absorb(index) }
+        if sources.isEmpty { rebuild(); save() }
+    }
+
+    // MARK: - ภายใน
+
+    private func absorb(_ index: Int) {
+        let source = sources[index]
+        if source.replacesMissing {
+            let keep = Set(source.readings.map(\.id))
+            stored = stored.filter { $0.value.source != source.kind || keep.contains($0.key) }
+        }
+        for var reading in source.readings {
+            // เคส AirPods ไม่ได้ส่งค่ามาทุกครั้ง → ใช้ค่าเคสเดิมต่อพร้อมเวลาที่อ่านได้จริง
+            if var parts = reading.parts, parts.caseLevel == nil,
+               let old = stored.values.first(where: { $0.deviceKey == reading.deviceKey && $0.parts?.caseLevel != nil }),
+               let oldParts = old.parts {
+                parts.caseLevel = oldParts.caseLevel
+                parts.caseUpdatedAt = oldParts.caseUpdatedAt ?? old.updatedAt
+                reading.parts = parts
+            }
+            stored[reading.id] = reading
+        }
+        rebuild()
+        save()
+    }
+
+    private func rebuild() {
+        sourceInfo = sources.map { SourceInfo(kind: $0.kind, title: $0.title, status: $0.status) }
+
+        var newest: [String: BatteryReading] = [:]
+        for reading in stored.values {
+            let key = reading.deviceKey
+            if let other = newest[key], other.updatedAt >= reading.updatedAt { continue }
+            newest[key] = reading
+        }
+        devices = newest.values.sorted {
+            ($0.kind.order, $0.name.localizedLowercase) < ($1.kind.order, $1.name.localizedLowercase)
+        }
+    }
+
+    private static func key(_ name: String) -> String { "batteries." + name }
+
+    private func save() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(Array(stored.values)) {
+            UserDefaults.standard.set(data, forKey: Self.key("readings"))
+        }
+    }
+
+    private static func loadStored() -> [String: BatteryReading] {
+        guard let data = UserDefaults.standard.data(forKey: key("readings")) else { return [:] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let list = (try? decoder.decode([BatteryReading].self, from: data)) ?? []
+        return Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
+    }
+}
