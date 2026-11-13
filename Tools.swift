@@ -57,6 +57,8 @@ final class ToolBox: ObservableObject {
     let batteries = BatteryMonitor(sources: BatteryMonitor.defaultSources())   // เริ่มอ่านแบตตั้งแต่เปิดแอป
     lazy var batteryWidgets = DesktopWidgetManager(monitor: batteries)
 
+    let layoutFixer = LayoutFixer()
+
     init() {
         _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
         _ = trackpadScale      // เช็กสิทธิ์ Accessibility ตั้งแต่เปิดแอป (ยังไม่อ่านแทร็กแพดจนกว่าจะเปิดหน้าเครื่องชั่ง)
@@ -161,6 +163,25 @@ final class ToolBox: ObservableObject {
                     },
                     SettingsPage(id: "display", title: "การแสดงผล", icon: "eye") {
                         AnyView(BatteryDisplaySettings(m: self.batteries))
+                    },
+                ]
+            ),
+            ToolEntry(
+                id: "layoutfixer",
+                name: "LayoutFixer",
+                subtitle: "แปลงข้อความที่พิมพ์ผิดภาษา (\(layoutFixer.hotKeys[.auto]?.display ?? "ไม่มีปุ่มลัด"))",
+                icon: "character.bubble",
+                badge: { AnyView(LayoutFixerBadge(f: self.layoutFixer)) },
+                panel: { AnyView(LayoutFixerView(f: self.layoutFixer)) },
+                settings: [
+                    SettingsPage(id: "hotkey", title: "ปุ่มลัด", icon: "keyboard") {
+                        AnyView(LayoutFixerHotKeySettings(f: self.layoutFixer))
+                    },
+                    SettingsPage(id: "conversion", title: "การแปลง", icon: "arrow.left.arrow.right") {
+                        AnyView(LayoutFixerConversionSettings(f: self.layoutFixer))
+                    },
+                    SettingsPage(id: "after", title: "หลังแปลง", icon: "checkmark.bubble") {
+                        AnyView(LayoutFixerAfterSettings(f: self.layoutFixer))
                     },
                 ]
             ),

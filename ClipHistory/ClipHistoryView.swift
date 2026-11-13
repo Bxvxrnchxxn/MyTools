@@ -162,51 +162,9 @@ struct ClipHotKeySettings: View {
 /// กดปุ่ม "เปลี่ยน" แล้วกดปุ่มลัดใหม่ — Esc ยกเลิก
 struct HotKeyRecorder: View {
     @ObservedObject var h: ClipHistory
-    @State private var recording = false
-    @State private var monitor: Any?
-    @State private var message: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(recording ? "กดปุ่มลัดใหม่…" : h.hotKey.display)
-                    .font(.body.monospaced())
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6)
-                        .stroke(recording ? Color.accentColor : Color.secondary.opacity(0.4)))
-                Button(recording ? "ยกเลิก" : "เปลี่ยน") { recording ? stop() : start() }
-            }
-            if let message {
-                Text(message).font(.caption).foregroundStyle(.orange)
-            }
-        }
-        .onDisappear { stop() }
-    }
-
-    private func start() {
-        message = nil
-        recording = true
-        h.suspendHotKey(true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let spec = HotKeySpec(event: event)
-            MainActor.assumeIsolated {
-                if spec.keyCode == 53 { stop(); return }   // Esc
-                guard spec.hasRequiredModifier else {
-                    message = "ต้องมี ⌃ ⌥ หรือ ⌘ อย่างน้อยหนึ่งปุ่ม"
-                    return
-                }
-                h.setHotKey(spec)
-                stop()
-            }
-            return nil   // กลืนทุกปุ่มระหว่างบันทึก
-        }
-    }
-
-    private func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        if recording { h.suspendHotKey(false) }
-        recording = false
+        HotKeyField(spec: h.hotKey, onSuspend: { h.suspendHotKey($0) }, onSet: { h.setHotKey($0) })
     }
 }
 

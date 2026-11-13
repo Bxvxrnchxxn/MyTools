@@ -24,6 +24,18 @@ struct HotKeySpec: Equatable {
         self.init(keyCode: UInt32(event.keyCode), modifiers: mods)
     }
 
+    /// เก็บใน UserDefaults เป็นเลขสองตัว (keyCode, modifiers)
+    init?(defaults: UserDefaults = .standard, key: String) {
+        guard let code = defaults.object(forKey: key + "Code") as? Int,
+              let mods = defaults.object(forKey: key + "Mods") as? Int else { return nil }
+        self.init(keyCode: UInt32(code), modifiers: UInt32(mods))
+    }
+
+    func save(defaults: UserDefaults = .standard, key: String) {
+        defaults.set(Int(keyCode), forKey: key + "Code")
+        defaults.set(Int(modifiers), forKey: key + "Mods")
+    }
+
     /// ต้องมี ⌃ ⌥ หรือ ⌘ อย่างน้อยหนึ่งปุ่ม ไม่งั้นจะไปแย่งการพิมพ์ปกติ
     var hasRequiredModifier: Bool {
         modifiers & UInt32(controlKey | optionKey | cmdKey) != 0
@@ -106,10 +118,12 @@ struct HotKeySpec: Equatable {
 }
 
 /// ปุ่มลัด global ผ่าน Carbon RegisterEventHotKey — ใช้ได้ทุกแอปโดยไม่ต้องขอสิทธิ์ Accessibility/Input Monitoring
+/// ใช้ร่วมกันได้ทุกเครื่องมือ (ClipHistory, LayoutFixer) และกันไม่ให้สองเครื่องมือในแอปใช้ปุ่มเดียวกัน
 @MainActor
 final class HotKey {
     private static var handler: EventHandlerRef?
     private static var actions: [UInt32: @MainActor () -> Void] = [:]
+    private static var registered: [UInt32: (spec: HotKeySpec, owner: String)] = [:]
     private static var nextID: UInt32 = 1
 
     private let id: UInt32
@@ -120,15 +134,25 @@ final class HotKey {
         Self.nextID += 1
     }
 
-    /// คืนข้อความผิดพลาด หรือ nil ถ้าสำเร็จ
-    func register(_ spec: HotKeySpec, action: @escaping @MainActor () -> Void) -> String? {
+    /// เครื่องมืออื่นในแอปที่ใช้ปุ่มนี้อยู่ (ไม่นับตัวเอง)
+    func owner(of spec: HotKeySpec) -> String? {
+        Self.registered.first { $0.key != id && $0.value.spec == spec }?.value.owner
+    }
+
+    /// คืนข้อความผิดพลาด หรือ nil ถ้าสำเร็จ — owner = ชื่อเครื่องมือ (ใช้บอกตอนปุ่มซ้ำ)
+    func register(_ spec: HotKeySpec, owner: String = "เครื่องมืออื่น", action: @escaping @MainActor () -> Void) -> String? {
         unregister()
+        if let other = self.owner(of: spec) {
+            return "ปุ่มลัด \(spec.display) ซ้ำกับ \(other) — เปลี่ยนปุ่มในหน้าตั้งค่า"
+        }
         Self.installHandler()
         Self.actions[id] = action
         let hotKeyID = EventHotKeyID(signature: OSType(0x4D59_544C), id: id)   // 'MYTL'
         let status = RegisterEventHotKey(spec.keyCode, spec.modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref)
         switch status {
-        case noErr: return nil
+        case noErr:
+            Self.registered[id] = (spec, owner)
+            return nil
         case OSStatus(eventHotKeyExistsErr): return "ปุ่มลัด \(spec.display) ถูกแอปอื่นจองไว้แล้ว — เปลี่ยนปุ่มในหน้าตั้งค่า"
         default: return "ลงทะเบียนปุ่มลัด \(spec.display) ไม่ได้ (รหัส \(status))"
         }
@@ -138,6 +162,7 @@ final class HotKey {
         if let ref { UnregisterEventHotKey(ref) }
         ref = nil
         Self.actions[id] = nil
+        Self.registered[id] = nil
     }
 
     private static func installHandler() {

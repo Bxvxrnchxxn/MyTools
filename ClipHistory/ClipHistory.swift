@@ -55,6 +55,8 @@ final class ClipHistory: ObservableObject {
     private let hotKeyRef = HotKey()
     private var hotKeySuspended = false
     private let thumbnails = NSCache<NSUUID, NSImage>()
+    private var busyUntil: Date?             // ClipboardGuard: เครื่องมืออื่นยืมคลิปบอร์ดถึงเวลานี้
+    private var busyObserver: NSObjectProtocol?
 
     init() {
         let d = UserDefaults.standard
@@ -75,6 +77,13 @@ final class ClipHistory: ObservableObject {
 
         syncRunning()
         applyHotKey()
+        busyObserver = NotificationCenter.default.addObserver(forName: ClipboardGuard.busyNotification, object: nil, queue: .main) { [weak self] note in
+            let until = note.userInfo?["until"] as? Date
+            MainActor.assumeIsolated {
+                guard let self, let until else { return }
+                self.busyUntil = max(self.busyUntil ?? .distantPast, until)
+            }
+        }
         housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshPermissions()
@@ -237,6 +246,8 @@ final class ClipHistory: ObservableObject {
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
         lastChangeCount = count
+        // เครื่องมืออื่นกำลังใช้คลิปบอร์ดชั่วคราว (เช่น LayoutFixer จำลอง ⌘C) → ไม่บันทึก
+        if let busyUntil, Date() < busyUntil { return }
         guard count != ownChangeCount else { return }
         capture()
     }
@@ -244,7 +255,7 @@ final class ClipHistory: ObservableObject {
     private func capture() {
         let types = pasteboard.types ?? []
         if types.contains(where: { Self.skipTypes.contains($0.rawValue) }) {
-            lastEvent = "ข้ามรายการที่แอปติดป้ายว่าเป็นข้อมูลลับ (\(Notifier.timeText(Date())))"
+            lastEvent = "ข้ามรายการที่แอปติดป้ายว่าเป็นข้อมูลลับหรือชั่วคราว (\(Notifier.timeText(Date())))"
             clipLog.notice("skip concealed")
             return
         }
@@ -340,7 +351,7 @@ final class ClipHistory: ObservableObject {
             hotKeyError = nil
             return
         }
-        hotKeyError = hotKeyRef.register(hotKey) { [weak self] in self?.panel.toggle() }
+        hotKeyError = hotKeyRef.register(hotKey, owner: "ClipHistory") { [weak self] in self?.panel.toggle() }
     }
 
     private func store(_ value: Any, _ key: String) {
