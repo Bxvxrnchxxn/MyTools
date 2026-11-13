@@ -103,6 +103,7 @@ final class BatteryMonitor: ObservableObject {
                let oldParts = old.parts {
                 parts.caseLevel = oldParts.caseLevel
                 parts.caseUpdatedAt = oldParts.caseUpdatedAt ?? old.updatedAt
+                parts.caseCharging = nil   // ค่าเก่า ไม่รู้ว่าตอนนี้ยังชาร์จอยู่ไหม
                 reading.parts = parts
             }
             stored[reading.id] = reading

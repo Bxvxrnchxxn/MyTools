@@ -62,6 +62,10 @@ struct BatteryReading: Codable, Equatable, Identifiable {
         var caseLevel: Int?
         /// เคสไม่ได้ส่งค่ามาทุกครั้ง: มีค่า = เป็นค่าเก่าจากเวลานี้ (nil = ค่าเพิ่งอ่านพร้อมกับหูฟัง)
         var caseUpdatedAt: Date?
+        /// กำลังชาร์จ (nil = ไม่ทราบ)
+        var leftCharging: Bool?
+        var rightCharging: Bool?
+        var caseCharging: Bool?
     }
 
     var deviceID: String          // ไม่ซ้ำกันภายในแหล่งเดียวกัน
@@ -70,6 +74,8 @@ struct BatteryReading: Codable, Equatable, Identifiable {
     var level: Int?               // 0–100 (หูฟังใช้ parts แทน)
     var parts: Parts?
     var charging: Bool?
+    /// true = สถานะชาร์จเป็นค่าประมาณ (เช่น iPhone ผ่าน Bluetooth ไม่บอกสถานะชาร์จ จึงดูจาก % ที่เพิ่มขึ้น)
+    var chargingEstimated: Bool?
     var pluggedIn: Bool?          // เสียบสายแต่ไม่ได้ชาร์จ (เช่น macOS พักชาร์จที่ 80%)
     var updatedAt: Date
     var source: BatterySourceKind
@@ -86,6 +92,20 @@ struct BatteryReading: Codable, Equatable, Identifiable {
         if let level { return level }
         if let low = [parts?.left, parts?.right].compactMap({ $0 }).min() { return low }
         return parts?.caseLevel
+    }
+}
+
+/// สัญญาณล่าสุดที่ AirPods กระจายออกมา (NearbySource เขียน, BluetoothSource อ่าน)
+/// macOS ไม่บอกสถานะชาร์จของ AirPods ที่ต่ออยู่ แต่สัญญาณนี้บอก จึงเอามาเติมให้กัน
+@MainActor
+enum AirPodsAdvertisements {
+    /// device address ของ AirPods ที่จับคู่ไว้ → ค่าล่าสุด
+    static var latest: [String: (parts: BatteryReading.Parts, date: Date)] = [:]
+
+    /// ค่าที่ยังใหม่พอจะใช้ (ไม่เกิน 2 นาที)
+    static func recent(_ address: String, now: Date = Date()) -> BatteryReading.Parts? {
+        guard let entry = latest[address], now.timeIntervalSince(entry.date) < 120 else { return nil }
+        return entry.parts
     }
 }
 

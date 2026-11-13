@@ -233,17 +233,62 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
         guard current === p, let level = currentLevel, let name = p.name else { return }
         let model = models[name]
         if hasInfoService && model == nil { return }   // รออ่านรุ่นก่อน
-        let reading = BatteryReading(
+        var reading = BatteryReading(
             deviceID: "ble:" + name,
             name: name,
             kind: Self.kind(forModel: model),
             level: level,
             updatedAt: Date(),
             source: .bluetooth)
+        reading.charging = estimateCharging(reading)
+        reading.chargingEstimated = reading.charging != nil ? true : nil
         upsert(reading)
         lastError = nil
         central?.cancelPeripheralConnection(p)
         finishCurrent()
+    }
+
+    /// แนวโน้มของ % ต่อเครื่อง (เก็บใน UserDefaults จึงไม่หายตอนเปิดแอปใหม่)
+    private struct Trend: Codable {
+        var level: Int
+        var changedAt: Date      // % เปลี่ยนครั้งล่าสุดเมื่อไหร่
+        var seenAt: Date         // อ่านค่าได้ครั้งล่าสุดเมื่อไหร่
+        var charging: Bool?
+    }
+
+    private lazy var trends: [String: Trend] = {
+        guard let data = UserDefaults.standard.data(forKey: "batteries.nearbyTrends") else { return [:] }
+        return (try? JSONDecoder().decode([String: Trend].self, from: data)) ?? [:]
+    }()
+
+    /// iPhone / iPad ไม่ส่งสถานะชาร์จผ่าน Bluetooth → ประมาณจากแนวโน้มของ %
+    /// - เพิ่มขึ้น = ชาร์จอยู่, ลดลง = ไม่ได้ชาร์จ, เท่าเดิม = ใช้สถานะเดิม
+    /// - ชาร์จอยู่แต่ % ไม่ขยับเกิน 45 นาที (และยังไม่เต็ม) = น่าจะถอดสายแล้ว
+    /// - หายไปนานเกิน 60 นาที = เริ่มนับใหม่ (ระหว่างนั้นอาจเสียบหรือถอดไปแล้ว)
+    /// ข้อจำกัด: เพิ่งเสียบสายจะรู้หลัง % ขึ้นอย่างน้อย 1% และที่ 100% แยกไม่ออกว่ายังเสียบอยู่ไหม
+    private func estimateCharging(_ new: BatteryReading) -> Bool? {
+        guard let level = new.level else { return nil }
+        let now = new.updatedAt
+        var trend = trends[new.deviceID] ?? Trend(level: level, changedAt: now, seenAt: now, charging: nil)
+        if now.timeIntervalSince(trend.seenAt) > 60 * 60 {
+            trend = Trend(level: level, changedAt: now, seenAt: now, charging: nil)
+        }
+        if level > trend.level {
+            trend.charging = true
+            trend.changedAt = now
+        } else if level < trend.level {
+            trend.charging = false
+            trend.changedAt = now
+        } else if trend.charging == true, level < 100, now.timeIntervalSince(trend.changedAt) > 45 * 60 {
+            trend.charging = false
+        }
+        trend.level = level
+        trend.seenAt = now
+        trends[new.deviceID] = trend
+        if let data = try? JSONEncoder().encode(trends) {
+            UserDefaults.standard.set(data, forKey: "batteries.nearbyTrends")
+        }
+        return trend.charging
     }
 
     private func upsert(_ reading: BatteryReading) {
@@ -290,21 +335,30 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
         let flipped = status & 0x20 == 0
         func level(_ nibble: UInt8) -> Int? { nibble <= 10 ? Int(nibble) * 10 : nil }
         let high = battery >> 4, low = battery & 0x0F
+        // 4 บิตบนของ charge: บิต 0/1 = หูฟังกำลังชาร์จ (สลับซ้ายขวาตาม flipped), บิต 2 = เคสกำลังชาร์จ
+        let flags = charge >> 4
         let parts = BatteryReading.Parts(
             left: level(flipped ? high : low),
             right: level(flipped ? low : high),
-            caseLevel: level(charge & 0x0F))
+            caseLevel: level(charge & 0x0F),
+            leftCharging: flags & (flipped ? 0b0010 : 0b0001) != 0,
+            rightCharging: flags & (flipped ? 0b0001 : 0b0010) != 0,
+            caseCharging: flags & 0b0100 != 0)
         guard parts.left != nil || parts.right != nil || parts.caseLevel != nil else { return nil }
         return (productID, parts)
     }
 
     private func handleAirPods(_ payload: Data, rssi: Int) {
         guard rssi >= Self.nearRSSI, let info = Self.airPodsInfo(payload) else { return }
-        // จับคู่กับ AirPods ของเราที่รุ่นตรงกันเพียงคู่เดียว และตอนนี้ไม่ได้ต่อกับ Mac (ถ้าต่ออยู่ BluetoothSource อ่านละเอียดกว่า)
+        // จับคู่กับ AirPods ของเราที่รุ่นตรงกันเพียงคู่เดียว
         let matches = pairedAirPods.filter { $0.productID == info.productID }
-        guard matches.count == 1, let mine = matches.first, !mine.connected else { return }
+        guard matches.count == 1, let mine = matches.first else { return }
 
         let now = Date()
+        // เก็บไว้ให้ BluetoothSource เติมสถานะชาร์จ (macOS ไม่บอกสถานะชาร์จของ AirPods ที่ต่ออยู่)
+        AirPodsAdvertisements.latest[mine.address] = (info.parts, now)
+        // ต่อกับ Mac อยู่ → BluetoothSource อ่าน % ละเอียดกว่า ไม่ต้องเขียนทับ
+        guard !mine.connected else { return }
         if let (last, date) = lastAirPodsPublish[mine.address], last == info.parts, now.timeIntervalSince(date) < 30 { return }
         lastAirPodsPublish[mine.address] = (info.parts, now)
         upsert(BatteryReading(

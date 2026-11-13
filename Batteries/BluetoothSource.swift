@@ -139,7 +139,15 @@ final class BluetoothSource: NSObject, BatterySource {
             updatedAt: now,
             source: .bluetooth)
         if hasBuds {
-            r.parts = .init(left: left, right: right, caseLevel: d.caseLevel)
+            var parts = BatteryReading.Parts(left: left, right: right, caseLevel: d.caseLevel)
+            // สถานะชาร์จ: macOS ไม่บอก แต่สัญญาณที่หูฟังกระจายออกมาบอก (NearbySource เก็บไว้ให้)
+            if let advert = AirPodsAdvertisements.recent(d.address, now: now) {
+                parts.leftCharging = advert.leftCharging
+                parts.rightCharging = advert.rightCharging
+                parts.caseCharging = advert.caseCharging
+                if parts.caseLevel == nil { parts.caseLevel = advert.caseLevel }
+            }
+            r.parts = parts
         }
         if r.kind == .other { r.symbol = Self.symbol(for: d.minorType) }
         return r

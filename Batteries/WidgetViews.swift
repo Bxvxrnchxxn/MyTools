@@ -19,17 +19,17 @@ struct WidgetItem: Identifiable {
                 if let p = r.parts {
                     let caseStale = stale || p.caseUpdatedAt.map { now.timeIntervalSince($0) > Double(monitor.staleHours) * 3600 } ?? false
                     let buds = [
-                        p.left.map { WidgetItem(id: r.deviceKey + "/L", icon: "airpodpro.left", name: "ซ้าย", level: $0, charging: false, stale: stale) },
-                        p.right.map { WidgetItem(id: r.deviceKey + "/R", icon: "airpodpro.right", name: "ขวา", level: $0, charging: false, stale: stale) },
+                        p.left.map { WidgetItem(id: r.deviceKey + "/L", icon: "airpodpro.left", name: "ซ้าย", level: $0, charging: p.leftCharging == true && !stale, stale: stale) },
+                        p.right.map { WidgetItem(id: r.deviceKey + "/R", icon: "airpodpro.right", name: "ขวา", level: $0, charging: p.rightCharging == true && !stale, stale: stale) },
                     ].compactMap { $0 }
                     let caseItem = (p.caseLevel != nil || alwaysShowCase)
                         ? WidgetItem(id: r.deviceKey + "/C", icon: "airpodspro.chargingcase.wireless", name: "เคส",
-                                     level: p.caseLevel, charging: false, stale: caseStale)
+                                     level: p.caseLevel, charging: p.caseCharging == true && !caseStale, stale: caseStale)
                         : nil
                     return buds + [caseItem].compactMap { $0 }
                 }
                 return [WidgetItem(id: r.deviceKey, icon: r.icon, name: r.name, level: r.level,
-                                   charging: r.charging == true, stale: stale)]
+                                   charging: r.charging == true && !stale, stale: stale)]
             }
     }
 }
@@ -180,7 +180,7 @@ struct BatteryWidgetContent: View {
 
     private func levelText(_ item: WidgetItem) -> some View {
         HStack(spacing: 1) {
-            if item.charging && config.style != .grid {
+            if item.charging && (config.style == .list || config.style == .compact) {   // วงแหวน/การ์ดมีสายฟ้าของตัวเองแล้ว
                 Image(systemName: "bolt.fill").foregroundStyle(.yellow).imageScale(.small)
             }
             Text(item.level.map { "\($0)%" } ?? "–").monospacedDigit()

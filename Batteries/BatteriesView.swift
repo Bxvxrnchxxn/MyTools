@@ -76,15 +76,16 @@ struct BatteryRow: View {
 
                 if let parts = reading.parts {
                     HStack(spacing: 8) {
-                        PartLevel(label: "ซ้าย", level: parts.left)
-                        PartLevel(label: "ขวา", level: parts.right)
-                        PartLevel(label: "เคส", level: parts.caseLevel,
+                        PartLevel(label: "ซ้าย", level: parts.left, charging: parts.leftCharging == true && !stale)
+                        PartLevel(label: "ขวา", level: parts.right, charging: parts.rightCharging == true && !stale)
+                        PartLevel(label: "เคส", level: parts.caseLevel, charging: parts.caseCharging == true && !stale,
                                   age: parts.caseUpdatedAt.map { Self.ago($0, now: now) })
                     }
                 } else if let level = reading.level {
                     HStack(spacing: 6) {
                         BatteryBar(level: level)
-                        LevelText(level: level, charging: reading.charging == true, pluggedIn: reading.pluggedIn == true)
+                        LevelText(level: level, charging: reading.charging == true && !stale, pluggedIn: reading.pluggedIn == true,
+                                  estimated: reading.chargingEstimated == true)
                     }
                 } else {
                     Text("ไม่มีค่า").font(.caption).foregroundStyle(.secondary)
@@ -116,6 +117,7 @@ struct BatteryRow: View {
 private struct PartLevel: View {
     let label: String
     let level: Int?
+    var charging = false
     var age: String? = nil     // ค่าเก่ากว่าแถว (เช่น เคสที่ไม่ได้ส่งค่ามารอบนี้)
 
     var body: some View {
@@ -126,6 +128,9 @@ private struct PartLevel: View {
                     Text("(\(age))").foregroundStyle(.tertiary).help("ค่าล่าสุดที่อ่านได้เมื่อ \(age)ที่แล้ว")
                 }
                 Spacer(minLength: 0)
+                if charging {
+                    Image(systemName: "bolt.fill").foregroundStyle(.yellow).help("กำลังชาร์จ")
+                }
                 Text(level.map { "\($0)%" } ?? "–").monospacedDigit()
             }
             .font(.caption2)
@@ -139,11 +144,14 @@ private struct LevelText: View {
     let level: Int
     let charging: Bool
     let pluggedIn: Bool
+    var estimated = false
 
     var body: some View {
         HStack(spacing: 2) {
             if charging {
-                Image(systemName: "bolt.fill").foregroundStyle(.yellow).help("กำลังชาร์จ")
+                // ค่าประมาณ (iPhone/iPad ผ่าน Bluetooth): สายฟ้าแบบเส้น ไม่ทึบ
+                Image(systemName: estimated ? "bolt" : "bolt.fill").foregroundStyle(.yellow)
+                    .help(estimated ? "น่าจะกำลังชาร์จ (ประมาณจาก % ที่เพิ่มขึ้น เพราะเครื่องไม่ส่งสถานะชาร์จผ่าน Bluetooth)" : "กำลังชาร์จ")
             } else if pluggedIn {
                 Image(systemName: "powerplug.fill").foregroundStyle(.secondary).help("เสียบสายอยู่ แต่ไม่ได้ชาร์จ")
             }
