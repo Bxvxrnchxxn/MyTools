@@ -39,6 +39,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>HeadMouse ใช้กล้องจับตำแหน่งสายตา และ IntruderDetect ใช้ตรวจว่าคนหน้าเครื่องเป็นเจ้าของหรือไม่ ภาพประมวลผลในเครื่องเท่านั้น</string>
     <key>NSContactsUsageDescription</key>
     <string>อ่านเบอร์และอีเมลจาก My Card เพื่อให้เลือกเป็นผู้รับแจ้งเตือน ไม่มีการบันทึกหรือส่งรายชื่อออกไป</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>IntruderDetect (โหมด Sonar + กล้อง) ใช้ไมค์ในตัวรับเสียงสะท้อนความถี่สูงเพื่อจับการเคลื่อนไหว ประมวลผลในเครื่องเท่านั้น ไม่มีการบันทึกเสียง</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Batteries อ่านระดับแบตของ AirPods และอุปกรณ์ Apple ที่อยู่ใกล้ ข้อมูลอยู่ในเครื่องเท่านั้น</string>
     <key>NSAppleEventsUsageDescription</key>

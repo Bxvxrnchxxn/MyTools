@@ -60,6 +60,8 @@ final class ToolBox: ObservableObject {
     let layoutFixer = LayoutFixer()
 
     init() {
+        // แอปปิดไม่ปกติครั้งก่อนระหว่าง Sonar แก้เสียงลำโพงอยู่ → คืนค่าเดิมก่อนทำอย่างอื่น
+        SpeakerGuard.recoverIfNeeded()
         _ = intruderDetector   // เริ่มทำงานตั้งแต่เปิดแอป (ถ้าเปิดใช้ไว้) ไม่ต้องรอเปิดเมนู
         _ = trackpadScale      // เช็กสิทธิ์ Accessibility ตั้งแต่เปิดแอป (ยังไม่อ่านแทร็กแพดจนกว่าจะเปิดหน้าเครื่องชั่ง)
         _ = batteryWidgets     // วาง widget บนเดสก์ท็อปคืนตั้งแต่เปิดแอป
@@ -109,6 +111,13 @@ final class ToolBox: ObservableObject {
                     },
                     SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
                         AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
+                    },
+                    SettingsPage(id: "sonar", title: "Sonar", icon: "dot.radiowaves.left.and.right") {
+                        AnyView(SonarSettings(d: self.intruderDetector, s: self.intruderDetector.sonar,
+                                              c: self.intruderDetector.sonarCalibrator))
+                    },
+                    SettingsPage(id: "sonardebug", title: "Sonar (ดีบัก)", icon: "waveform") {
+                        AnyView(SonarDebugSettings(s: self.intruderDetector.sonar))
                     },
                 ]
             ),

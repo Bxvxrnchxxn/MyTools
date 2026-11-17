@@ -9,6 +9,8 @@ struct IntruderDetectView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            DetectionModePicker(d: d)
+
             HStack(spacing: 6) {
                 IntruderBadge(d: d, notifier: notifier)
                 Text(d.statusText).font(.caption).foregroundStyle(.secondary)
@@ -22,14 +24,17 @@ struct IntruderDetectView: View {
 
             Toggle("เปิดใช้งาน (ล็อคจอเมื่อเจอคนอื่น)", isOn: $d.enabled)
                 .disabled(!d.hasEnoughFaces && !d.enabled)
-            Picker("การใช้กล้อง", selection: $d.mode) {
-                ForEach(IntruderDetector.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            // ประหยัด/เฝ้าตลอด ใช้กับโหมดกล้องอย่างเดียว (รวมตอนที่ Sonar ใช้ไม่ได้ชั่วคราว)
+            if d.activeDetectionMode == .camera {
+                Picker("การใช้กล้อง", selection: $d.mode) {
+                    ForEach(IntruderDetector.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(d.mode == .economy
+                     ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ — ไฟกล้องติดแค่ไม่กี่วินาที"
+                     : "เปิดกล้องตลอด — จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            Text(d.mode == .economy
-                 ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ — ไฟกล้องติดแค่ไม่กี่วินาที"
-                 : "เปิดกล้องตลอด — จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
-                .font(.caption2).foregroundStyle(.secondary)
 
             if let event = d.lastEvent {
                 Text(event).font(.caption).foregroundStyle(.secondary)
@@ -93,6 +98,40 @@ struct IntruderDetectView: View {
                 .foregroundStyle(done ? .green : .primary)
                 .font(.caption)
             if !done { action().padding(.leading, 22).controlSize(.small) }
+        }
+    }
+}
+
+// MARK: - โหมดการตรวจจับ
+
+/// ตัวเลือกโหมด (บนสุดของหน้า) + โหมดที่ทำงานจริง (กรณีสลับไปกล้องชั่วคราว พร้อมเหตุผล)
+struct DetectionModePicker: View {
+    @ObservedObject var d: IntruderDetector
+    @Environment(\.openSettingsPage) private var openSettingsPage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("โหมดการตรวจจับ", selection: Binding(get: { d.detectionMode }, set: { d.selectDetectionMode($0) })) {
+                ForEach(IntruderDetector.DetectionMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if let message = d.detectionModeMessage {
+                Label(message, systemImage: "info.circle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                if d.pendingSonarSelection {
+                    Button("สอบเทียบเลย") { openSettingsPage("sonar") }.controlSize(.small)
+                }
+            }
+            if d.detectionMode == .sonar, let reason = d.sonarUnavailableReason {
+                Label("ทำงานแบบกล้องอย่างเดียวชั่วคราว: \(reason)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Text(d.detectionMode == .camera
+                 ? "ใช้กล้องตรวจหน้าอย่างเดียว (แบบเดิม)"
+                 : "ใช้ลำโพงและไมค์จับการเคลื่อนไหวด้วยเสียงความถี่สูง แล้วเปิดกล้องเฉพาะตอนมีคนเข้าใกล้")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }
@@ -207,6 +246,9 @@ struct IntruderDetectionSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Text("โหมดการตรวจจับ").font(.caption.weight(.semibold))
+            DetectionModePicker(d: d)
+            Divider()
             VStack(alignment: .leading) {
                 Text("เกณฑ์ความเหมือนของเจ้าของ: \(d.threshold, specifier: "%.2f")")
                 Slider(value: $d.threshold, in: 0.2...0.95)

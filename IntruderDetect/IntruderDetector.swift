@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import AVFoundation
+import Combine
 import os
 
 /// ดูได้ด้วย: log stream --predicate 'subsystem == "local.mytools" AND category == "intruder"'
@@ -24,9 +25,23 @@ struct FaceReading: Identifiable {
 final class IntruderDetector: ObservableObject {
     enum Health { case off, running, dryRun, problem }
 
+    /// วิธีใช้กล้องในโหมด "กล้องอย่างเดียว"
     enum Mode: String, CaseIterable {
         case economy = "ประหยัด"      // เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง + สุ่มเช็ก
         case continuous = "เฝ้าตลอด"  // เปิดกล้องตลอด
+    }
+
+    /// โหมดการตรวจจับ (เลือกบนสุดของหน้า IntruderDetect)
+    enum DetectionMode: String, CaseIterable, Identifiable {
+        case camera   // กล้องอย่างเดียว (แบบเดิม) — ใช้ Mode ประหยัด/เฝ้าตลอดตามที่เลือก
+        case sonar    // Sonar + กล้อง — คลื่นเสียงความถี่สูงจับการเคลื่อนไหว แล้วเปิดกล้องเฉพาะตอนจำเป็น
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .camera: "กล้องอย่างเดียว"
+            case .sonar: "Sonar + กล้อง"
+            }
+        }
     }
 
     enum Reason {
@@ -50,8 +65,10 @@ final class IntruderDetector: ObservableObject {
 
     // MARK: การตั้งค่า (เก็บใน UserDefaults)
 
-    @Published var enabled: Bool { didSet { store(enabled, "enabled"); resetTracking(); update() } }
+    @Published var enabled: Bool { didSet { store(enabled, "enabled"); if !enabled { sonar.stop() }; resetTracking(); update() } }
     @Published var mode: Mode { didSet { store(mode.rawValue, "mode"); resetTracking(); update() } }
+    /// โหมดที่ผู้ใช้เลือก — เปลี่ยนผ่าน selectDetectionMode() เท่านั้น (Sonar ต้องผ่านการสอบเทียบก่อน)
+    @Published private(set) var detectionMode: DetectionMode
     @Published var awaySeconds: Double { didSet { store(awaySeconds, "awaySeconds") } }
     @Published var spotCheckMinutes: Double { didSet { store(spotCheckMinutes, "spotCheckMinutes") } }
     @Published var threshold: Double { didSet { store(threshold, thresholdKey) } }
@@ -94,8 +111,26 @@ final class IntruderDetector: ObservableObject {
     @Published private(set) var testedOK = UserDefaults.standard.bool(forKey: "intruder.testedOK")
     @Published private(set) var enrolling: (label: String, remaining: Int)?
     @Published private(set) var enrollMessage: String?
+    /// ข้อความตอบกลับการเลือกโหมด (เช่น เลือก Sonar ไม่ได้เพราะยังไม่สอบเทียบ)
+    @Published private(set) var detectionModeMessage: String?
+    /// สอบเทียบ Sonar ผ่านแล้ว
+    var sonarCalibrated: Bool { sonar.calibrated }
+    /// ผู้ใช้กดเลือก Sonar แต่ยังไม่สอบเทียบ → สอบเทียบผ่านเมื่อไรให้สลับเป็น Sonar เลย
+    @Published private(set) var pendingSonarSelection = false
 
     let notifier: Notifier
+    /// Sonar Engine (ยังไม่เชื่อมกับกล้อง — ส่วนที่ 4)
+    let sonar = SonarEngine()
+    lazy var sonarCalibrator: SonarCalibrator = {
+        let c = SonarCalibrator(sonar: sonar)
+        c.onPassed = { [weak self] in
+            guard let self, self.pendingSonarSelection else { return }
+            self.pendingSonarSelection = false
+            self.selectDetectionMode(.sonar)
+        }
+        return c
+    }()
+    private var sonarChanges: AnyCancellable?
     private let camera = IntruderCamera()
     private let lockWatcher = LockWatcher()
     private var engineModel = ""
@@ -141,6 +176,9 @@ final class IntruderDetector: ObservableObject {
         func value<T>(_ key: String, _ fallback: T) -> T { d.object(forKey: "intruder." + key) as? T ?? fallback }
         enabled = value("enabled", false)
         mode = Mode(rawValue: value("mode", Mode.economy.rawValue)) ?? .economy
+        let savedDetection = DetectionMode(rawValue: value("detectionMode", DetectionMode.camera.rawValue)) ?? .camera
+        // ค่าที่บันทึกไว้เป็น Sonar แต่ยังไม่ผ่านการสอบเทียบ (เช่น ลบค่าสอบเทียบไป) → กลับเป็นกล้องอย่างเดียว
+        detectionMode = savedDetection == .sonar && !d.bool(forKey: "intruder.sonar.calibrated") ? .camera : savedDetection
         awaySeconds = value("awaySeconds", 10)
         spotCheckMinutes = value("spotCheckMinutes", 2)
         threshold = 0.45   // ตั้งจริงตามโมเดลใน loadEngine()
@@ -154,6 +192,9 @@ final class IntruderDetector: ObservableObject {
         lockWhenAbsent = value("lockWhenAbsent", false)
         absentSeconds = value("absentSeconds", 60)
         notifyCooldown = value("notifyCooldown", 120)
+
+        // หน้า IntruderDetect ต้องอัปเดตตามสถานะ Sonar ด้วย (สอบเทียบผ่าน, สิทธิ์ไมค์ ฯลฯ)
+        sonarChanges = sonar.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
 
         camera.onFrame = { [weak self] in self?.handle($0) }
         camera.onStartFailed = { [weak self] in
@@ -216,6 +257,37 @@ final class IntruderDetector: ObservableObject {
     var hasEnoughFaces: Bool {
         guard let profile, profile.modelIdentifier == engineModel else { return false }
         return profile.countsByLabel.count >= Self.minimumPoses
+    }
+
+    // MARK: - โหมดการตรวจจับ
+
+    /// เหตุที่ Sonar ใช้ไม่ได้ตอนนี้ (nil = ใช้ได้) — ระหว่างนั้นทำงานแบบกล้องอย่างเดียวโดยไม่เปลี่ยนโหมดที่ผู้ใช้เลือก
+    var sonarUnavailableReason: String? {
+        guard detectionMode == .sonar else { return nil }
+        return sonar.blockingReason ?? "ยังไม่เชื่อม Sonar กับกล้อง (ส่วนที่ 4)"
+    }
+
+    /// โหมดที่กำลังทำงานจริง
+    var activeDetectionMode: DetectionMode {
+        detectionMode == .sonar && sonarUnavailableReason == nil ? .sonar : .camera
+    }
+
+    func selectDetectionMode(_ new: DetectionMode) {
+        detectionModeMessage = nil
+        guard new != detectionMode else { return }
+        if new == .sonar && !sonarCalibrated {
+            // ยังไม่ผ่านการสอบเทียบ → คงโหมดกล้องอย่างเดียวไว้ บอกเหตุผล และพาไปสอบเทียบ (ผ่านแล้วสลับให้เอง)
+            pendingSonarSelection = true
+            detectionModeMessage = "ต้องสอบเทียบ Sonar ให้ผ่านก่อน (ใช้เวลาประมาณ 1 นาที) ระหว่างนี้ยังใช้กล้องอย่างเดียว"
+            objectWillChange.send()   // ให้ Picker เด้งกลับไปที่กล้องอย่างเดียว
+            return
+        }
+        pendingSonarSelection = false
+        detectionMode = new
+        if new == .camera { sonar.stop() }   // หยุด Sonar และคืนเสียงลำโพงเดิม
+        store(new.rawValue, "detectionMode")
+        resetTracking()
+        update()
     }
 
     // MARK: - คำสั่งจากหน้าตั้งค่า
