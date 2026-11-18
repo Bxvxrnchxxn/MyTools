@@ -20,10 +20,20 @@ struct HubView: View {
     @State private var selectedID: String?
     @State private var showingSettings = false
     @State private var pageID: String?
+    @State private var showingEnergy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let id = selectedID, let tool = box.tools.first(where: { $0.id == id }) {
+            if showingEnergy {
+                HStack {
+                    Button { showingEnergy = false } label: { Label("กลับ", systemImage: "chevron.left") }
+                        .buttonStyle(.borderless)
+                    Spacer()
+                    Label("การใช้พลังงาน", systemImage: "bolt").font(.headline)
+                }
+                Divider()
+                EnergyView(m: box.energy, box: box)
+            } else if let id = selectedID, let tool = box.tools.first(where: { $0.id == id }) {
                 header(tool)
                 Divider()
                 if showingSettings {
@@ -51,7 +61,11 @@ struct HubView: View {
                     .buttonStyle(.plain)
                 }
                 Divider()
-                Button("ออกจากแอป") { NSApplication.shared.terminate(nil) }
+                HStack {
+                    Button { showingEnergy = true } label: { Label("การใช้พลังงาน", systemImage: "bolt") }
+                    Spacer()
+                    Button("ออกจากแอป") { NSApplication.shared.terminate(nil) }
+                }
             }
         }
         .padding()

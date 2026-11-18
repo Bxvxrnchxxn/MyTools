@@ -59,6 +59,8 @@ final class ToolBox: ObservableObject {
 
     let layoutFixer = LayoutFixer()
 
+    let energy = InfoMonitor()   // หน้า "การใช้พลังงาน" — สร้างตอนเปิดแอปเพื่อให้ค่าเฉลี่ยนับจากตอนเริ่ม
+
     init() {
         // แอปปิดไม่ปกติครั้งก่อนระหว่าง Sonar แก้เสียงลำโพงอยู่ → คืนค่าเดิมก่อนทำอย่างอื่น
         SpeakerGuard.recoverIfNeeded()
