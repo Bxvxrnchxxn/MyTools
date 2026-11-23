@@ -13,7 +13,8 @@ private let nearbyLog = Logger(subsystem: "local.mytools", category: "batteries"
 /// 2) AirPods ที่ไม่ได้ต่อกับ Mac แต่เปิดฝาเคสอยู่ใกล้ ๆ: อ่านจากสัญญาณที่หูฟังกระจายออกมา (ละเอียดทีละ 10%)
 ///    รูปแบบสัญญาณนี้ Apple ไม่ได้เปิดเป็น API ทางการ อาจเปลี่ยนได้ ถ้าอ่านไม่ออกจะข้ามไปเฉย ๆ
 ///
-/// สแกน 8 วิ ทุก 60 วิ และหยุดตอนเครื่องหลับ เพื่อไม่ให้กินแบต Mac
+/// สแกน 8 วิ ทุก 60 วิ (ใช้แบต: ทุก 5 นาที) และหยุด Bluetooth ทั้งหมดตอนเครื่องหลับ / จอดับ / ล็อก
+/// เพื่อไม่ให้ชิป Bluetooth ปลุกเครื่องตอนพับจอ (ดู WakeGate)
 @MainActor
 final class NearbySource: NSObject, ObservableObject, BatterySource {
     let kind = BatterySourceKind.bluetooth
@@ -54,14 +55,19 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
     private static let infoService = CBUUID(string: "180A")
     private static let modelNumber = CBUUID(string: "2A24")
     private static let scanSeconds: TimeInterval = 8
-    private static let cycleSeconds: TimeInterval = 60
+    private static let cycleSeconds: TimeInterval = 60           // เสียบสาย
+    private static let batteryCycleSeconds: TimeInterval = 300   // ใช้แบต: สแกนห่างขึ้น
     private static let nearRSSI = -65          // ใกล้พอจะเป็นของเรา (ใช้กับ AirPods และรายการแนะนำ)
 
     private var central: CBCentralManager?
     private var running = false
     private var timer: Timer?
     private var scanning = false
-    private var observers: [NSObjectProtocol] = []
+    private var gate: WakeGate?
+    private var lastCycle: Date?
+
+    /// ทำงานได้เฉพาะตอนเครื่องตื่น จอเปิด และไม่ได้ล็อก — กันไม่ให้สแกน/เชื่อมต่อตอนพับจอ
+    private var canWork: Bool { running && (gate?.isActive ?? false) }
 
     private var pairedAirPods: [PairedAirPods] = []
     private var candidates: [UUID: CBPeripheral] = [:]
@@ -88,43 +94,54 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
     func start() {
         guard !running else { return }
         running = true
-        if central == nil {
-            central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        gate = WakeGate { [weak self] active in
+            if active { self?.resume() } else { self?.pause() }
         }
-        let center = NSWorkspace.shared.notificationCenter
-        observers = [
-            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pause() }
-            },
-            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.resume() }
-            },
-        ]
         resume()
     }
 
     func stop() {
         running = false
         pause()
-        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        observers = []
+        gate?.invalidate()
+        gate = nil
         setStatus(.idle)
     }
 
+    /// หยุดทุกอย่างที่เกี่ยวกับ Bluetooth และทิ้ง CBCentralManager ไปเลย ไม่ให้มีอะไรค้างในชิปตอนเครื่องหลับ
     private func pause() {
         timer?.invalidate()
         timer = nil
         stopScan()
+        connectTimeout?.cancel()
+        connectTimeout = nil
         if let current { central?.cancelPeripheralConnection(current) }
+        current = nil
+        currentLevel = nil
         queue = []
+        candidates = [:]
+        central?.delegate = nil
+        central = nil
+        nearbyLog.info("nearby: paused (sleep / screen off / locked)")
     }
 
     private func resume() {
-        guard running, timer == nil else { return }
+        guard canWork, timer == nil else { return }
+        if central == nil {
+            // พอพร้อมแล้ว centralManagerDidUpdateState จะเรียก startCycle ให้เอง
+            central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        }
         timer = Timer.scheduledTimer(withTimeInterval: Self.cycleSeconds, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.startCycle() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         timer?.tolerance = 10
+        startCycle()
+    }
+
+    /// ทุก 60 วิ: เสียบสายสแกนทุกรอบ ใช้แบตสแกนทุก 5 นาที
+    private func tick() {
+        let every = WakeGate.onBattery ? Self.batteryCycleSeconds : Self.cycleSeconds
+        if let lastCycle, Date().timeIntervalSince(lastCycle) < every - 15 { return }
         startCycle()
     }
 
@@ -137,7 +154,7 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
     // MARK: รอบการทำงาน: อ่านรายชื่อเครื่องที่จับคู่ → สแกน → เชื่อมต่ออ่านแบตทีละเครื่อง
 
     private func startCycle() {
-        guard running, !scanning, current == nil, let central else { return }
+        guard canWork, !scanning, current == nil, let central else { return }
         switch CBManager.authorization {
         case .denied, .restricted:
             setStatus(.problem("ไม่ได้รับสิทธิ์ Bluetooth: เปิดที่ System Settings → Privacy & Security → Bluetooth"))
@@ -158,7 +175,7 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
     }
 
     private func beginScan(_ profiler: Result<BluetoothSource.ProfilerResult, BluetoothSource.ProfilerError>) {
-        guard running, !scanning, let central, central.state == .poweredOn else { return }
+        guard canWork, !scanning, let central, central.state == .poweredOn else { return }
         if case .success(let r) = profiler {
             pairedNames = Set(r.devices.map(\.name))
             pairedAirPods = r.devices.compactMap { d in
@@ -170,7 +187,9 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
         }
         candidates = [:]
         scanning = true
-        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        lastCycle = Date()
+        // ไม่รับสัญญาณซ้ำ: แต่ละเครื่องส่งเข้ามาครั้งเดียวต่อรอบ พอสำหรับอ่านแบต และลดงานของชิป Bluetooth มาก
+        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanSeconds) { [weak self] in
             MainActor.assumeIsolated { self?.finishScan() }
         }
@@ -200,7 +219,7 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
     // MARK: เชื่อมต่อทีละเครื่อง
 
     private func connectNext() {
-        guard current == nil, let central, central.state == .poweredOn else { return }
+        guard canWork, current == nil, let central, central.state == .poweredOn else { return }
         guard !queue.isEmpty else { return }
         let p = queue.removeFirst()
         current = p
@@ -376,6 +395,7 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
 extension NearbySource: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         MainActor.assumeIsolated {
+            guard central === self.central else { return }   // ตัวเก่าที่ทิ้งไปตอนหลับ
             if central.state == .poweredOn { startCycle() }
             else {
                 stopScan()

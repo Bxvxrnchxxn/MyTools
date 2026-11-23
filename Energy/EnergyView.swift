@@ -161,7 +161,7 @@ struct ToolEnergyList: View {
             ClipEnergyRow(h: box.clipHistory)
             TrackpadEnergyRow(sensor: box.trackpad)
             EnergyRow(name: "Batteries", icon: "battery.75percent", level: .veryLow,
-                      detail: "สแกน Bluetooth 8 วิ ทุก 1 นาที + อ่านแบต Mac เมื่อมีการเปลี่ยนแปลง")
+                      detail: "สแกน Bluetooth 8 วิ ทุก 1 นาที (ใช้แบต: ทุก 5 นาที) หยุดตอนพับจอ/ล็อก")
             EnergyRow(name: "LayoutFixer", icon: "character.bubble", level: .none,
                       detail: "รอปุ่มลัดเฉย ๆ ไม่มีอะไรทำงานเบื้องหลัง")
         }

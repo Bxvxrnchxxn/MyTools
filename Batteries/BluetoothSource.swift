@@ -26,29 +26,24 @@ final class BluetoothSource: NSObject, BatterySource {
     private var running = false
     private var busy = false
     private var central: CBCentralManager?          // สร้างเพื่อขอสิทธิ์ Bluetooth เท่านั้น
-    private var observers: [NSObjectProtocol] = []
+    private var gate: WakeGate?
 
     func start() {
         guard !running else { return }
         running = true
         requestPermissionIfNeeded()
-        let center = NSWorkspace.shared.notificationCenter
-        observers = [
-            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pauseTimer() }
-            },
-            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.resumeTimer() }
-            },
-        ]
+        // หยุดตอนเครื่องหลับ / จอดับ / ล็อก ไม่มีใครดูอยู่แล้ว
+        gate = WakeGate { [weak self] active in
+            if active { self?.resumeTimer() } else { self?.pauseTimer() }
+        }
         resumeTimer()
     }
 
     func stop() {
         running = false
         pauseTimer()
-        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        observers = []
+        gate?.invalidate()
+        gate = nil
         status = .idle
     }
 
@@ -58,7 +53,7 @@ final class BluetoothSource: NSObject, BatterySource {
     }
 
     private func resumeTimer() {
-        guard running, timer == nil else { return }
+        guard running, gate?.isActive ?? false, timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -272,9 +267,15 @@ final class BluetoothSource: NSObject, BatterySource {
 
 extension BluetoothSource: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        // ได้/ไม่ได้สิทธิ์แล้ว → อ่านใหม่ทันที
+        // ได้/ไม่ได้สิทธิ์แล้ว → ทิ้งตัวขอสิทธิ์ (ไม่ต้องค้างไว้) แล้วอ่านใหม่ทันที
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { self.refresh() }
+            MainActor.assumeIsolated {
+                if CBManager.authorization != .notDetermined, let c = self.central {
+                    c.delegate = nil
+                    self.central = nil
+                }
+                if self.gate?.isActive ?? false { self.refresh() }
+            }
         }
     }
 }
