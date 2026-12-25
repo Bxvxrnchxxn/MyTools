@@ -4,10 +4,11 @@ import SwiftUI
 struct BetaNotice: View {
     var title = "ฟีเจอร์ทดลอง (Beta) · ยังไม่เสถียร"
     let message: String
+    var icon = "flask.fill"
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "flask.fill").foregroundStyle(.orange)
+            Image(systemName: icon).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.caption.weight(.semibold))
                 Text(message)

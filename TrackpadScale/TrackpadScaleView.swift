@@ -7,7 +7,13 @@ struct TrackpadScaleView: View {
     @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            BetaNotice(
+                title: "ใช้ชั่งคร่าว ๆ เท่านั้น",
+                message: "ค่าที่ได้ใกล้เคียง แต่ไม่แม่นเท่าเครื่องชั่งจริง อย่าใช้กับงานที่ต้องแม่นยำ เช่น ชั่งยา "
+                    + "หรือชั่งของซื้อขาย และอย่าวางของหนักเกิน \(Int(scale.maxGrams)) g",
+                icon: "exclamationmark.triangle.fill")
+
             HStack(spacing: 6) {
                 TrackpadScaleBadge(scale: scale, sensor: sensor)
                 Text(scale.statusText).font(.caption).foregroundStyle(.secondary)
@@ -15,6 +21,7 @@ struct TrackpadScaleView: View {
 
             if sensor.health != .unavailable && sensor.health != .limited {
                 display
+                steps
                 controls
                 warnings
             }
@@ -26,48 +33,86 @@ struct TrackpadScaleView: View {
     // MARK: - ตัวเลข
 
     private var display: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(scale.format(scale.displayGrams))
                     .font(.system(size: 56, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(scale.isOverloaded ? .red : .primary)
+                    .foregroundStyle(scale.isOverloaded ? .red : (scale.displayGrams == nil ? .secondary : .primary))
                     .contentTransition(.numericText())
                 Text(scale.unit.rawValue).font(.title2).foregroundStyle(.secondary)
-                Spacer()
-                if scale.held != nil {
-                    Text("HOLD").font(.caption.weight(.bold))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.25), in: Capsule())
-                }
             }
+            .frame(maxWidth: .infinity)
 
-            HStack(spacing: 12) {
-                indicator(on: scale.phase == .settling || scale.phase == .ready,
-                          on: "เจอนิ้วแล้ว", off: "ยังไม่เจอนิ้ว")
+            HStack(spacing: 8) {
                 if scale.phase == .ready {
-                    indicator(on: scale.stable, on: "นิ่งแล้ว", off: "กำลังวัด…")
+                    tag(scale.stable ? "นิ่งแล้ว" : "กำลังวัด…",
+                        icon: scale.stable ? "checkmark.circle.fill" : "waveform",
+                        color: scale.stable ? .green : .orange)
+                }
+                if scale.held != nil {
+                    tag("HOLD", icon: "pause.circle.fill", color: .orange)
                 }
                 if scale.locked {
-                    Label("ล็อคเมาส์", systemImage: "lock.fill").font(.caption).foregroundStyle(.blue)
+                    tag("ล็อคเมาส์", icon: "lock.fill", color: .blue)
                 }
             }
-
-            Text(hint).font(.caption).foregroundStyle(.secondary)
+            .frame(minHeight: 18)
         }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(scale.isOverloaded ? Color.red.opacity(0.6) : Color.clear, lineWidth: 2))
     }
 
-    private var hint: String {
+    private func tag(_ text: String, icon: String, color: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+    }
+
+    // MARK: - ขั้นตอน
+
+    /// 1 แตะนิ้ว → 2 ตั้งศูนย์ → 3 วางของ (ไฮไลต์ขั้นปัจจุบัน)
+    private var steps: some View {
+        let current: Int
         switch scale.phase {
-        case .off, .noFinger: return "แตะนิ้วเบา ๆ ค้างไว้ที่มุมแทร็กแพด (แทร็กแพดอ่านแรงกดได้เฉพาะตอนเจอนิ้ว)"
-        case .settling: return "วางนิ้วนิ่ง ๆ — กำลังตั้งศูนย์"
-        case .ready: return "วางของบนแทร็กแพดได้เลย · ยกของออกก่อนยกนิ้ว"
+        case .off, .noFinger: current = 1
+        case .settling: current = 2
+        case .ready: current = 3
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            step(1, current: current, "แตะนิ้วเบา ๆ ค้างไว้ที่มุมแทร็กแพด",
+                 detail: "แทร็กแพดอ่านแรงกดได้เฉพาะตอนเจอนิ้ว")
+            step(2, current: current, "วางนิ้วนิ่ง ๆ รอตั้งศูนย์")
+            step(3, current: current, "วางของบนแทร็กแพดได้เลย",
+                 detail: "ยกของออกก่อนแล้วค่อยยกนิ้ว")
         }
     }
 
-    private func indicator(on: Bool, on onText: String, off offText: String) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(on ? Color.green : Color.orange).frame(width: 8, height: 8)
-            Text(on ? onText : offText).font(.caption)
+    private func step(_ n: Int, current: Int, _ title: String, detail: String? = nil) -> some View {
+        let done = n < current
+        let active = n == current
+        return HStack(alignment: .top, spacing: 8) {
+            ZStack {
+                Circle().fill(done ? Color.green : (active ? Color.accentColor : Color.secondary.opacity(0.25)))
+                if done {
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                } else {
+                    Text("\(n)").font(.system(size: 10, weight: .bold)).foregroundStyle(active ? .white : .secondary)
+                }
+            }
+            .frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption.weight(active ? .semibold : .regular))
+                    .foregroundStyle(active ? .primary : .secondary)
+                if active, let detail {
+                    Text(detail).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -75,15 +120,20 @@ struct TrackpadScaleView: View {
 
     private var controls: some View {
         HStack {
-            Button("Tare (T)") { scale.tareNow() }
+            Button { scale.tareNow() } label: { Label("ตั้งศูนย์", systemImage: "arrow.counterclockwise") }
                 .keyboardShortcut("t", modifiers: [])
                 .disabled(scale.phase != .ready)
-            Button(scale.held == nil ? "Hold (H)" : "ปล่อย (H)") { scale.toggleHold() }
+                .help("Tare: ตั้งค่าปัจจุบันเป็นศูนย์ (กด T)")
+            Button { scale.toggleHold() } label: {
+                Label(scale.held == nil ? "ค้างค่า" : "ปล่อย", systemImage: scale.held == nil ? "pause" : "play")
+            }
                 .keyboardShortcut("h", modifiers: [])
                 .disabled(scale.grams == nil && scale.held == nil)
-            Button("ก็อป") { scale.copyValue() }
+                .help("Hold: ค้างตัวเลขไว้ ยกของออกได้ (กด H)")
+            Button { scale.copyValue() } label: { Label("ก็อป", systemImage: "doc.on.doc") }
                 .keyboardShortcut("c", modifiers: .command)
                 .disabled(scale.displayGrams == nil)
+                .help("ก็อปตัวเลข (⌘C)")
             Spacer()
             Picker("", selection: $scale.unit) {
                 ForEach(TrackpadScale.Unit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -119,10 +169,17 @@ struct TrackpadScaleView: View {
             }
         }
         if !scale.isCalibrated {
-            HStack(spacing: 4) {
-                Text("ยังไม่ได้ calibrate — ค่าเป็นค่าประมาณ").font(.caption2).foregroundStyle(.secondary)
-                Button("Calibrate") { openSettingsPage("calibration") }.buttonStyle(.link).font(.caption2)
+            HStack(spacing: 8) {
+                Image(systemName: "dial.medium").foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("ยังไม่ได้ calibrate").font(.caption.weight(.semibold))
+                    Text("ชั่งของที่รู้น้ำหนัก (เช่น เหรียญ) เพื่อให้ใกล้เคียงขึ้น").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Calibrate") { openSettingsPage("calibration") }.controlSize(.small)
             }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.08)))
         }
     }
 }
