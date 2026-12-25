@@ -20,3 +20,6 @@ history.json
 ClipHistory/items/
 *.dat
 thumb.png
+
+# ไฟล์ DMG ที่สร้างด้วย make-dmg.sh (อัปโหลดไว้ที่ GitHub Releases ไม่เก็บใน git)
+dist/
