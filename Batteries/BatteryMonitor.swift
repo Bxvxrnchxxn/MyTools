@@ -61,6 +61,16 @@ final class BatteryMonitor: ObservableObject {
         rebuild()
     }
 
+    /// ปิดเครื่องมือ Batteries: หยุดอ่านทุกแหล่ง (Bluetooth ฯลฯ) ค่าที่จำไว้ยังอยู่
+    func stop() {
+        for source in sources { source.stop() }
+    }
+
+    /// เปิดกลับมา
+    func start() {
+        for source in sources { source.start() }
+    }
+
     // MARK: ใช้ในหน้าจอ
 
     func isStale(_ r: BatteryReading, now: Date = Date()) -> Bool {

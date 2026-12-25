@@ -155,15 +155,27 @@ struct ToolEnergyList: View {
     let box: ToolBox
 
     var body: some View {
+        // แสดงเฉพาะเครื่องมือที่เปิดอยู่ (ที่ปิดอยู่ไม่ถูกสร้างและไม่ใช้ไฟเลย — อย่าแตะตัวเครื่องมือที่ปิดอยู่)
         VStack(alignment: .leading, spacing: 8) {
-            HeadMouseEnergyRow(t: box.headTracker)
-            IntruderEnergyRow(d: box.intruderDetector, sonar: box.intruderDetector.sonar)
-            ClipEnergyRow(h: box.clipHistory)
-            TrackpadEnergyRow(sensor: box.trackpad)
-            EnergyRow(name: "Batteries", icon: "battery.75percent", level: .veryLow,
-                      detail: "สแกน Bluetooth 8 วิ ทุก 1 นาที (ใช้แบต: ทุก 5 นาที) หยุดตอนพับจอ/ล็อก")
-            EnergyRow(name: "LayoutFixer", icon: "character.bubble", level: .none,
-                      detail: "รอปุ่มลัดเฉย ๆ ไม่มีอะไรทำงานเบื้องหลัง")
+            if box.isOn("headmouse") { HeadMouseEnergyRow(t: box.headTracker) }
+            if box.isOn("intruderdetect") {
+                IntruderEnergyRow(d: box.intruderDetector, sonar: box.intruderDetector.sonar)
+            }
+            if box.isOn("cliphistory") { ClipEnergyRow(h: box.clipHistory) }
+            if box.isOn("trackpadscale") { TrackpadEnergyRow(sensor: box.trackpad) }
+            if box.isOn("batteries") {
+                EnergyRow(name: "Batteries", icon: "battery.75percent", level: .veryLow,
+                          detail: "สแกน Bluetooth 8 วิ ทุก 1 นาที (ใช้แบต: ทุก 5 นาที) หยุดตอนพับจอ/ล็อก")
+            }
+            if box.isOn("layoutfixer") {
+                EnergyRow(name: "LayoutFixer", icon: "character.bubble", level: .none,
+                          detail: "รอปุ่มลัดเฉย ๆ ไม่มีอะไรทำงานเบื้องหลัง")
+            }
+            let off = box.allTools.filter { !box.isOn($0.id) }.map(\.name)
+            if !off.isEmpty {
+                Text("ปิดอยู่ (ไม่ใช้ไฟ): " + off.joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

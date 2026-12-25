@@ -100,6 +100,18 @@ final class DesktopWidgetManager: ObservableObject {
 
     func config(_ id: UUID) -> DesktopWidgetConfig? { configs.first { $0.id == id } }
 
+    /// ปิดเครื่องมือ Batteries: เก็บ widget ออกจากเดสก์ท็อป แต่จำตำแหน่งและการตั้งค่าไว้
+    func hideAll() {
+        panels.values.forEach { $0.close() }
+        panels = [:]
+    }
+
+    /// เปิดเครื่องมือกลับมา: วาง widget เดิมคืน
+    func showAll() {
+        for config in configs where panels[config.id] == nil { open(config) }
+        ensureOnScreen()
+    }
+
     func add(_ style: DesktopWidgetConfig.Style) {
         var config = DesktopWidgetConfig(style: style)
         let origin = Self.defaultOrigin(for: config.pixelSize, index: configs.count)

@@ -21,10 +21,20 @@ struct HubView: View {
     @State private var showingSettings = false
     @State private var pageID: String?
     @State private var showingEnergy = false
+    @State private var showingManager = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if showingEnergy {
+            if showingManager {
+                HStack {
+                    Button { showingManager = false } label: { Label("กลับ", systemImage: "chevron.left") }
+                        .buttonStyle(.borderless)
+                    Spacer()
+                    Label("จัดการเครื่องมือ", systemImage: "slider.horizontal.3").font(.headline)
+                }
+                Divider()
+                ToolManagerView()
+            } else if showingEnergy {
                 HStack {
                     Button { showingEnergy = false } label: { Label("กลับ", systemImage: "chevron.left") }
                         .buttonStyle(.borderless)
@@ -50,8 +60,24 @@ struct HubView: View {
                         }
                 }
             } else {
-                // รายการเครื่องมือ
-                Text("เครื่องมือของฉัน").font(.headline)
+                // รายการเครื่องมือ (เฉพาะที่เปิดอยู่)
+                HStack {
+                    Text("เครื่องมือของฉัน").font(.headline)
+                    Spacer()
+                    Button { showingManager = true } label: {
+                        Label("จัดการ", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("เปิด/ปิดเครื่องมือ")
+                }
+                if box.tools.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("ยังไม่ได้เปิดเครื่องมือไหน").foregroundStyle(.secondary)
+                        Button("เลือกเครื่องมือ") { showingManager = true }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
                 ForEach(box.tools) { tool in
                     Button {
                         selectedID = tool.id
@@ -163,7 +189,7 @@ struct ToolRow: View {
                 .frame(width: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(tool.name).font(.body.weight(.medium))
-                Text(tool.subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(tool.subtitle()).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             tool.badge()
