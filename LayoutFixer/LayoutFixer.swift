@@ -7,7 +7,7 @@ private let fixerLog = Logger(subsystem: "local.mytools", category: "layoutfixer
 /// ทำงานเฉพาะตอนผู้ใช้กดปุ่มลัด ไม่ได้ดักจับการพิมพ์ (ไม่ใช้ keystroke monitoring และไม่ขอสิทธิ์ Input Monitoring)
 @MainActor
 final class LayoutFixer: ObservableObject {
-    enum Health { case ready, limited, problem }
+    enum Health { case off, ready, limited, problem }
 
     /// ปุ่มลัด 3 ตัว: อัตโนมัติ (ค่าเริ่มต้น ⌃⌥L) + บังคับทิศทาง (ไม่ตั้งเป็นค่าเริ่มต้น)
     enum Shortcut: String, CaseIterable, Identifiable {
@@ -34,6 +34,8 @@ final class LayoutFixer: ObservableObject {
 
     // MARK: การตั้งค่า (เก็บใน UserDefaults)
 
+    /// ปิด = ปล่อยปุ่มลัดทั้งหมด (แอปอื่นใช้ปุ่มนั้นได้) ช่องทดลองยังใช้ได้
+    @Published var enabled: Bool { didSet { store(enabled, "enabled"); applyHotKeys() } }
     @Published var thaiLayout: KeyboardLayouts.Thai { didSet { store(thaiLayout.rawValue, "thaiLayout"); rebuild() } }
     /// ไม่แปลงคำที่เป็นตัวเลขตอนแปลงเป็นไทย
     @Published var keepDigits: Bool { didSet { store(keepDigits, "keepDigits") } }
@@ -60,6 +62,7 @@ final class LayoutFixer: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
+        enabled = d.object(forKey: "layoutfixer.enabled") as? Bool ?? true
         let saved = d.string(forKey: "layoutfixer.thaiLayout").flatMap(KeyboardLayouts.Thai.init(rawValue:))
         // ค่าเริ่มต้น: ผังไทยที่ผู้ใช้เปิดใช้อยู่ (ถ้าเปิดทั้งสองแบบหรือไม่มีเลย ใช้เกษมณี)
         thaiLayout = saved ?? (KeyboardLayouts.enabledThai == [.pattachote] ? .pattachote : .kedmanee)
@@ -89,14 +92,16 @@ final class LayoutFixer: ObservableObject {
     var enabledThaiLayouts: [KeyboardLayouts.Thai] { KeyboardLayouts.enabledThai }
 
     var health: Health {
+        guard enabled else { return .off }
         if hotKeyErrors[.auto] != nil { return .problem }
         if !hasAccessibility || usingFallback || !hotKeyErrors.isEmpty { return .limited }
         return .ready
     }
 
     var statusText: String {
+        guard enabled else { return "ปิดอยู่ · ปุ่มลัดไม่ทำงาน (ช่องทดลองยังใช้ได้)" }
         if let error = hotKeyErrors[.auto] { return error }
-        if !hasAccessibility { return "ยังไม่ได้สิทธิ์ Accessibility — ปุ่มลัดยังใช้ไม่ได้ (ช่องทดลองใช้ได้)" }
+        if !hasAccessibility { return "ยังไม่ได้สิทธิ์ Accessibility · ปุ่มลัดยังใช้ไม่ได้ (ช่องทดลองใช้ได้)" }
         if let spec = hotKeys[.auto] { return "พร้อม: เลือกข้อความแล้วกด \(spec.display)" }
         return "ไม่ได้ตั้งปุ่มลัด"
     }
@@ -138,7 +143,7 @@ final class LayoutFixer: ObservableObject {
         var errors: [Shortcut: String] = [:]
         for shortcut in Shortcut.allCases {
             guard let ref = hotKeyRefs[shortcut] else { continue }
-            guard !suspended, let spec = hotKeys[shortcut] else {
+            guard enabled, !suspended, let spec = hotKeys[shortcut] else {
                 ref.unregister()
                 continue
             }

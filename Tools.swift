@@ -180,7 +180,7 @@ final class ToolBox: ObservableObject {
             ToolEntry(
                 id: "layoutfixer",
                 name: "LayoutFixer",
-                subtitle: "แปลงข้อความที่พิมพ์ผิดภาษา (\(layoutFixer.hotKeys[.auto]?.display ?? "ไม่มีปุ่มลัด"))",
+                subtitle: "แก้ข้อความที่พิมพ์ผิดภาษา · \(layoutFixer.hotKeys[.auto]?.display ?? "ไม่มีปุ่มลัด")",
                 icon: "character.bubble",
                 badge: { AnyView(LayoutFixerBadge(f: self.layoutFixer)) },
                 panel: { AnyView(LayoutFixerView(f: self.layoutFixer)) },

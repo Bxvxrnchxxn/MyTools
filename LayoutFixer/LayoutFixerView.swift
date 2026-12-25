@@ -10,15 +10,20 @@ struct LayoutFixerView: View {
     @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                LayoutFixerBadge(f: f)
-                Text(f.statusText).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            ToolPowerCard(icon: "character.bubble",
+                          title: powerTitle,
+                          status: f.statusText,
+                          statusColor: statusColor,
+                          isOn: $f.enabled)
+
+            if f.enabled {
+                howTo
             }
-            if !f.hasAccessibility {
+            if f.enabled && !f.hasAccessibility {
                 LayoutFixerAccessibilityHint(f: f)
             }
-            if !f.hotKeyErrors.isEmpty {
+            if f.enabled && !f.hotKeyErrors.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(LayoutFixer.Shortcut.allCases.filter { f.hotKeyErrors[$0] != nil }) { s in
                         Label("\(s.title): \(f.hotKeyErrors[s]!)", systemImage: "exclamationmark.triangle.fill")
@@ -27,14 +32,21 @@ struct LayoutFixerView: View {
                     Button("เปลี่ยนปุ่มลัด") { openSettingsPage("hotkey") }.controlSize(.small)
                 }
             }
-            Label("ทำงานเฉพาะตอนกดปุ่มลัด ไม่ได้ดักจับการพิมพ์ตลอดเวลา", systemImage: "hand.raised")
-                .font(.caption).foregroundStyle(.secondary)
             if let event = f.lastEvent {
-                Text(event).font(.caption2).foregroundStyle(.secondary)
+                Label(event, systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
             }
 
             Divider()
-            Text("ช่องทดลอง").font(.subheadline.weight(.semibold))
+            HStack {
+                Label("ลองแปลงตรงนี้", systemImage: "text.cursor").font(.subheadline.weight(.semibold))
+                Spacer()
+                if !input.isEmpty {
+                    Button { input = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("ล้างข้อความ")
+                }
+            }
             TextEditor(text: $input)
                 .font(.body)
                 .frame(height: 64)
@@ -60,11 +72,14 @@ struct LayoutFixerView: View {
 
             if let result = f.convert(input, direction: forced) {
                 HStack {
-                    Text(result.mixed ? "แปลงสลับภาษา (ไทย ↔ อังกฤษ ตามแต่ละคำ)" : "แปลง\(result.direction.title)")
+                    Label(result.mixed ? "แปลงสลับภาษา (ไทย ↔ อังกฤษ ตามแต่ละคำ)" : "แปลง\(result.direction.title)",
+                          systemImage: "arrow.down")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button(copied ? "ก็อปแล้ว ✓" : "ก็อปผลลัพธ์") { copy(result.text) }
-                        .controlSize(.small)
+                    Button { copy(result.text) } label: {
+                        Label(copied ? "ก็อปแล้ว" : "ก็อป", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .controlSize(.small)
                 }
                 Text(result.text)
                     .font(.body)
@@ -83,6 +98,61 @@ struct LayoutFixerView: View {
         }
         .onChange(of: input) { copied = false }
         .onAppear { f.refreshPermissions() }
+    }
+
+    /// วิธีใช้ 3 ขั้น + ปุ่มลัดปัจจุบัน
+    private var howTo: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                howToStep("1", "เลือกข้อความที่พิมพ์ผิดภาษา")
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                howToStep("2", "กด")
+                if let spec = f.hotKeys[.auto] {
+                    Text(spec.display)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.1)))
+                } else {
+                    Button("ตั้งปุ่มลัด") { openSettingsPage("hotkey") }.buttonStyle(.link).font(.caption)
+                }
+            }
+            Text("เช่น l;ylfu → สวัสดี · ้ำสสน → hello")
+                .font(.caption).foregroundStyle(.secondary)
+            Label("ทำงานเฉพาะตอนกดปุ่มลัด ไม่ได้ดักจับการพิมพ์", systemImage: "hand.raised.fill")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.08)))
+    }
+
+    private func howToStep(_ n: String, _ text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(n)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 15, height: 15)
+                .background(Circle().fill(Color.accentColor))
+            Text(text).font(.caption)
+        }
+    }
+
+    private var powerTitle: String {
+        switch f.health {
+        case .off: "ปิดอยู่"
+        case .ready: "พร้อมใช้"
+        case .limited: "ใช้ได้บางส่วน"
+        case .problem: "มีปัญหา"
+        }
+    }
+
+    private var statusColor: Color {
+        switch f.health {
+        case .off: .secondary.opacity(0.4)
+        case .ready: .green
+        case .limited: .orange
+        case .problem: .red
+        }
     }
 
     private func copy(_ text: String) {
@@ -192,6 +262,7 @@ struct LayoutFixerBadge: View {
 
     var body: some View {
         switch f.health {
+        case .off: Circle().fill(Color.secondary.opacity(0.3)).frame(width: 8, height: 8)
         case .ready: Circle().fill(Color.green).frame(width: 8, height: 8)
         case .limited: Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
         case .problem: Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
