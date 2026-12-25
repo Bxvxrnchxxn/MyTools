@@ -37,6 +37,14 @@ final class BatteryMonitor: ObservableObject {
     /// เครื่องละหนึ่งแถว (ถ้ามีหลายแหล่ง ใช้ค่าที่ใหม่กว่า) เรียงตามประเภท
     @Published private(set) var devices: [BatteryReading] = []
     @Published private(set) var sourceInfo: [SourceInfo] = []
+    /// อุปกรณ์ Bluetooth ที่จับคู่ไว้ แต่ไม่มีค่าแบต (ไม่ซ้ำกับ devices)
+    @Published private(set) var pairedWithoutBattery: [PairedDevice] = []
+
+    /// id ของค่าที่แหล่งข้อมูลเห็นในรอบล่าสุด (ไม่ใช่ค่าที่จำไว้จากครั้งก่อน)
+    private var liveIDs: Set<String> = []
+    /// ค่าจาก BLE ใกล้ตัวถือว่ายังสดภายในเวลานี้ (ใช้แบตสแกนทุก 5 นาที จึงเผื่อไว้)
+    private static let liveSeconds: TimeInterval = 6 * 60
+    private var viewers = 0
 
     private let sources: [any BatterySource]
     private var stored: [String: BatteryReading] = [:]   // key = BatteryReading.id
@@ -57,6 +65,21 @@ final class BatteryMonitor: ObservableObject {
 
     func isStale(_ r: BatteryReading, now: Date = Date()) -> Bool {
         now.timeIntervalSince(r.updatedAt) > Double(staleHours) * 3600
+    }
+
+    /// อ่านได้สด ๆ ตอนนี้ (แบต Mac, อุปกรณ์ Bluetooth ที่ต่ออยู่, iPhone/AirPods ใกล้ตัวรอบล่าสุด)
+    func isLive(_ r: BatteryReading, now: Date = Date()) -> Bool {
+        if r.source == .internalBattery { return true }
+        return liveIDs.contains(r.id) && now.timeIntervalSince(r.updatedAt) < Self.liveSeconds
+    }
+
+    /// หน้า Batteries เปิด/ปิด → ให้แหล่งข้อมูลอ่านถี่ขึ้นระหว่างที่มีคนดู
+    func setViewing(_ viewing: Bool) {
+        let before = viewers > 0
+        viewers = max(0, viewers + (viewing ? 1 : -1))
+        let after = viewers > 0
+        guard before != after else { return }
+        sources.forEach { $0.setViewing(after) }
     }
 
     /// เครื่องที่แบตต่ำสุด (ใช้ค่าที่ยังไม่เก่าก่อน ถ้าไม่มีเลยค่อยใช้ค่าเก่า)
@@ -124,6 +147,12 @@ final class BatteryMonitor: ObservableObject {
         devices = newest.values.sorted {
             ($0.kind.order, $0.name.localizedLowercase) < ($1.kind.order, $1.name.localizedLowercase)
         }
+
+        liveIDs = Set(sources.flatMap { $0.readings.map(\.id) })
+        let paired = sources.lazy.compactMap { $0 as? BluetoothSource }.first?.paired ?? []
+        pairedWithoutBattery = paired
+            .filter { p in !devices.contains { $0.deviceID == p.address || $0.name == p.name } }
+            .sorted { ($0.connected ? 0 : 1, $0.name.localizedLowercase) < ($1.connected ? 0 : 1, $1.name.localizedLowercase) }
     }
 
     private static func key(_ name: String) -> String { "batteries." + name }

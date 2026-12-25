@@ -22,6 +22,12 @@ final class BluetoothSource: NSObject, BatterySource {
     private(set) var readings: [BatteryReading] = []
     var onChange: (@MainActor () -> Void)?
 
+    /// อุปกรณ์ที่จับคู่ไว้ทั้งหมด ทั้งที่ต่ออยู่และไม่ได้ต่อ (หน้า Batteries แท็บ ตอนนี้/ทั้งหมด)
+    private(set) var paired: [PairedDevice] = []
+
+    private static let normalInterval: TimeInterval = 30
+    private static let viewingInterval: TimeInterval = 5   // เปิดหน้า Batteries ดูอยู่: เกือบเรียลไทม์
+    private var viewing = false
     private var timer: Timer?
     private var running = false
     private var busy = false
@@ -54,11 +60,19 @@ final class BluetoothSource: NSObject, BatterySource {
 
     private func resumeTimer() {
         guard running, gate?.isActive ?? false, timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        let interval = viewing ? Self.viewingInterval : Self.normalInterval
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
-        timer?.tolerance = 10
+        timer?.tolerance = interval / 3
         refresh()
+    }
+
+    func setViewing(_ viewing: Bool) {
+        guard viewing != self.viewing else { return }
+        self.viewing = viewing
+        pauseTimer()
+        resumeTimer()
     }
 
     // MARK: สิทธิ์ Bluetooth
@@ -111,6 +125,10 @@ final class BluetoothSource: NSObject, BatterySource {
             let now = Date()
             let list = r.devices.filter(\.connected).compactMap { reading(from: $0, now: now) }
             batteryLog.info("bluetooth: powered=\(r.powered) paired=\(r.devices.count) connected=\(r.devices.filter(\.connected).count) withBattery=\(list.count) auth=\(CBManager.authorization.rawValue)")
+            paired = r.powered ? r.devices.map {
+                PairedDevice(address: $0.address, name: $0.name, connected: $0.connected,
+                             symbol: Self.symbol(for: $0.minorType) ?? "dot.radiowaves.left.and.right")
+            } : []
             if !r.powered {
                 publish([], .notApplicable("Bluetooth ปิดอยู่"))
             } else {

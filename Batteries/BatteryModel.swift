@@ -145,4 +145,20 @@ protocol BatterySource: AnyObject {
     var onChange: (@MainActor () -> Void)? { get set }
     func start()
     func stop()
+    /// มีคนเปิดหน้า Batteries ดูอยู่ → อ่านค่าถี่ขึ้นได้ (ปิดหน้าแล้วกลับไปรอบปกติ)
+    func setViewing(_ viewing: Bool)
+}
+
+extension BatterySource {
+    func setViewing(_ viewing: Bool) {}
+}
+
+/// อุปกรณ์ที่จับคู่ Bluetooth กับ Mac ไว้ (รวมที่ไม่ส่งค่าแบต)
+struct PairedDevice: Equatable, Identifiable {
+    let address: String
+    let name: String
+    let connected: Bool
+    let symbol: String
+
+    var id: String { address }
 }

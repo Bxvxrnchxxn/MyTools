@@ -161,7 +161,7 @@ final class ToolBox: ObservableObject {
             ToolEntry(
                 id: "batteries",
                 name: "Batteries",
-                subtitle: "แบตของ Mac, iPhone, iPad และ AirPods",
+                subtitle: "แสดงแบตเตอร์รี่",
                 icon: "battery.75percent",
                 badge: { AnyView(BatteriesBadge(m: self.batteries)) },
                 panel: { AnyView(BatteriesView(m: self.batteries, widgets: self.batteryWidgets)) },

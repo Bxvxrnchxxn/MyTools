@@ -1,25 +1,88 @@
 import SwiftUI
 
-/// หน้าหลักของ Batteries: รายการแบตทุกเครื่อง
+/// หน้าหลักของ Batteries: แท็บ ตอนนี้ (อ่านสด) / ทั้งหมด (ทุกเครื่องที่เคยเห็น) / Widget
 struct BatteriesView: View {
     @ObservedObject var m: BatteryMonitor
     let widgets: DesktopWidgetManager
     @Environment(\.openSettingsPage) private var openSettingsPage
+    @AppStorage("batteries.tab") private var tab: Tab = .now
+
+    enum Tab: String, CaseIterable {
+        case now, all, widgets
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            deviceList
-            Divider()
-            WidgetGallery(manager: widgets, monitor: m)
+        // อัปเดตทุก 5 วิ: ข้อความ "x นาที", สีจาง และเครื่องที่หลุดจากแท็บ ตอนนี้
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            let now = context.date
+            let live = m.devices.filter { m.isLive($0, now: now) }
+            let connectedOnly = m.pairedWithoutBattery.filter(\.connected)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("", selection: $tab) {
+                    Text("ตอนนี้ (\(live.count + connectedOnly.count))").tag(Tab.now)
+                    Text("ทั้งหมด (\(m.devices.count + m.pairedWithoutBattery.count))").tag(Tab.all)
+                    Text("Widget").tag(Tab.widgets)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                switch tab {
+                case .now: nowTab(live: live, connectedOnly: connectedOnly, now: now)
+                case .all: allTab(now: now)
+                case .widgets: WidgetGallery(manager: widgets, monitor: m)
+                }
+
+                ForEach(m.problems) { info in
+                    Label("\(info.title): \(info.status.text)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+        .onAppear { m.setViewing(true) }
+        .onDisappear { m.setViewing(false) }
+    }
+
+    // MARK: แท็บ ตอนนี้
+
+    private func nowTab(live: [BatteryReading], connectedOnly: [PairedDevice], now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text("ค่าสด · อัปเดตอัตโนมัติขณะเปิดหน้านี้")
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
+            if live.isEmpty && connectedOnly.isEmpty {
+                Text("ไม่มีอุปกรณ์ที่เชื่อมต่ออยู่ตอนนี้")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 16)
+            } else {
+                scrolling {
+                    ForEach(live) { reading in
+                        BatteryRow(reading: reading, now: now, stale: false, live: true)
+                    }
+                    ForEach(connectedOnly) { PairedRow(device: $0) }
+                }
+            }
         }
     }
 
-    private var deviceList: some View {
-        // อัปเดตข้อความ "x นาที" และสีจางทุก 30 วิ
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 6) {
+    // MARK: แท็บ ทั้งหมด
+
+    private func allTab(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            scrolling {
                 ForEach(m.devices) { reading in
-                    BatteryRow(reading: reading, now: context.date, stale: m.isStale(reading, now: context.date))
+                    BatteryRow(reading: reading, now: now, stale: m.isStale(reading, now: now),
+                               live: m.isLive(reading, now: now))
+                }
+                if !m.pairedWithoutBattery.isEmpty {
+                    Text("จับคู่ไว้ · ไม่ส่งค่าแบต").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    ForEach(m.pairedWithoutBattery) { PairedRow(device: $0) }
                 }
                 ForEach(m.missingKinds, id: \.self) { kind in
                     PlaceholderBatteryRow(kind: kind) {
@@ -30,15 +93,52 @@ struct BatteriesView: View {
                         }
                     }
                 }
-                PlaceholderBatteryRow(kind: .watch) {
-                    Text("เร็ว ๆ นี้").font(.caption).foregroundStyle(.secondary)
-                }
-
-                ForEach(m.problems) { info in
-                    Label("\(info.title): \(info.status.text)", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
-                }
             }
+        }
+    }
+
+    /// รายการยาวเลื่อนในกรอบ ไม่ให้เมนูยืดยาวจนล้นจอ
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) { content() }
+                .padding(.trailing, 4)
+        }
+        .frame(maxHeight: 360)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// อุปกรณ์ Bluetooth ที่จับคู่ไว้แต่ไม่ส่งค่าแบต (เช่น ลำโพง คีย์บอร์ดบางรุ่น)
+private struct PairedRow: View {
+    let device: PairedDevice
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: device.symbol)
+                .font(.title3)
+                .frame(width: 26)
+                .foregroundStyle(.secondary)
+            Text(device.name).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(device.connected ? .primary : .secondary)
+            Spacer()
+            if device.connected {
+                Label("เชื่อมต่ออยู่", systemImage: "circle.fill")
+                    .labelStyle(TightLabel())
+                    .font(.caption).foregroundStyle(.green)
+            } else {
+                Text("ไม่ได้เชื่อมต่อ").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+/// ไอคอนจุดเล็กชิดข้อความ
+private struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 6))
+            configuration.title
         }
     }
 }
@@ -48,6 +148,7 @@ struct BatteryRow: View {
     let reading: BatteryReading
     let now: Date
     let stale: Bool
+    var live = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -68,7 +169,11 @@ struct BatteryRow: View {
                         if let icon = reading.source.icon {
                             Image(systemName: icon).help("ข้อมูลจาก \(reading.source.label)")
                         }
-                        Text(Self.ago(reading.updatedAt, now: now))
+                        if live {
+                            Text("สด").foregroundStyle(.green)
+                        } else {
+                            Text(Self.ago(reading.updatedAt, now: now))
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -97,7 +202,7 @@ struct BatteryRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .opacity(stale ? 0.45 : 1)
     }
 

@@ -138,6 +138,13 @@ final class NearbySource: NSObject, ObservableObject, BatterySource {
         startCycle()
     }
 
+    /// เปิดหน้า Batteries ดู: ถ้าค่าเก่ากว่า 30 วิ สแกนใหม่ทันที (ไม่สแกนถี่ขึ้นต่อเนื่อง เพื่อไม่ให้กินแบต)
+    func setViewing(_ viewing: Bool) {
+        guard viewing else { return }
+        if let lastCycle, Date().timeIntervalSince(lastCycle) < 30 { return }
+        startCycle()
+    }
+
     /// ทุก 60 วิ: เสียบสายสแกนทุกรอบ ใช้แบตสแกนทุก 5 นาที
     private func tick() {
         let every = WakeGate.onBattery ? Self.batteryCycleSeconds : Self.cycleSeconds
