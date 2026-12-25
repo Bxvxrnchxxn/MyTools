@@ -94,7 +94,7 @@ final class ToolBox: ObservableObject {
             ToolEntry(
                 id: "intruderdetect",
                 name: "IntruderDetect",
-                subtitle: "คนอื่นมานั่งหน้าเครื่อง → ล็อคจอ + ถ่ายรูป + แจ้งเตือน",
+                subtitle: "ล็อคจอเมื่อมีคนอื่นมาใช้เครื่อง",
                 icon: "person.badge.shield.checkmark",
                 badge: { AnyView(IntruderBadge(d: self.intruderDetector, notifier: self.notifier)) },
                 panel: { AnyView(IntruderDetectView(d: self.intruderDetector, notifier: self.notifier)) },
@@ -114,7 +114,7 @@ final class ToolBox: ObservableObject {
                     SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
                         AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
                     },
-                    SettingsPage(id: "sonar", title: "Sonar", icon: "dot.radiowaves.left.and.right") {
+                    SettingsPage(id: "sonar", title: "Sonar (Beta)", icon: "dot.radiowaves.left.and.right") {
                         AnyView(SonarSettings(d: self.intruderDetector, s: self.intruderDetector.sonar,
                                               c: self.intruderDetector.sonarCalibrator))
                     },

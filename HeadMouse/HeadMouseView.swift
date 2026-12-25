@@ -11,32 +11,13 @@ struct HeadMouseView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            BetaNotice()
+            BetaNotice(message: "เคอร์เซอร์อาจกระตุก ค้าง หรือขยับเองได้ ถ้าคุมไม่ได้ให้ใช้แทร็กแพดกดปิดสวิตช์ด้านล่าง")
 
-            // เปิด/ปิด + สถานะ
-            HStack(spacing: 10) {
-                Image(systemName: "airpodspro")
-                    .font(.title2)
-                    .foregroundStyle(t.isRunning ? Color.accentColor : .secondary)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.isRunning ? "กำลังคุมเมาส์" : "ปิดอยู่").font(.body.weight(.medium))
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(t.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                            .frame(width: 6, height: 6)
-                        Text(t.status).lineLimit(2)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("", isOn: running)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+            ToolPowerCard(icon: "airpodspro",
+                          title: t.isRunning ? "กำลังคุมเมาส์" : "ปิดอยู่",
+                          status: t.status,
+                          statusColor: t.isRunning ? .green : .secondary.opacity(0.4),
+                          isOn: running)
 
             // รูปแบบการควบคุม
             VStack(alignment: .leading, spacing: 6) {
@@ -105,25 +86,6 @@ struct HeadMouseView: View {
     }
 }
 
-/// แถบเตือนว่าเป็นฟีเจอร์ทดลอง
-private struct BetaNotice: View {
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "flask.fill").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("ฟีเจอร์ทดลอง (Beta) · ยังไม่เสถียร").font(.caption.weight(.semibold))
-                Text("เคอร์เซอร์อาจกระตุก ค้าง หรือขยับเองได้ ถ้าคุมไม่ได้ให้ใช้แทร็กแพดกดปิดสวิตช์ด้านล่าง")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.35)))
-    }
-}
 
 // MARK: - หมวดตั้งค่า
 

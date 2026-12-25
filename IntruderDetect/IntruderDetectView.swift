@@ -8,48 +8,90 @@ struct IntruderDetectView: View {
     @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DetectionModePicker(d: d)
-
-            HStack(spacing: 6) {
-                IntruderBadge(d: d, notifier: notifier)
-                Text(d.statusText).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            ToolPowerCard(icon: "person.badge.shield.checkmark",
+                          title: powerTitle,
+                          status: d.statusText,
+                          statusColor: statusColor,
+                          isOn: $d.enabled,
+                          disabled: !d.hasEnoughFaces && !d.enabled)
+            if !d.hasEnoughFaces && !d.enabled {
+                Label("ลงทะเบียนหน้าให้ครบก่อนจึงจะเปิดได้", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if d.health == .running && notifier.health == .error {
                 Label("ล็อคได้ แต่ส่งแจ้งเตือนมีปัญหา: \(notifier.healthText)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
             }
 
-            if !setupDone { onboarding; Divider() }
+            if !setupDone { onboarding }
 
-            Toggle("เปิดใช้งาน (ล็อคจอเมื่อเจอคนอื่น)", isOn: $d.enabled)
-                .disabled(!d.hasEnoughFaces && !d.enabled)
+            // วิธีตรวจจับ
+            VStack(alignment: .leading, spacing: 6) {
+                Text("วิธีตรวจจับ").font(.subheadline.weight(.semibold))
+                DetectionModePicker(d: d)
+            }
+
             // ประหยัด/เฝ้าตลอด ใช้กับโหมดกล้องอย่างเดียว (รวมตอนที่ Sonar ใช้ไม่ได้ชั่วคราว)
             if d.activeDetectionMode == .camera {
-                Picker("การใช้กล้อง", selection: $d.mode) {
-                    ForEach(IntruderDetector.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("การใช้กล้อง").font(.subheadline.weight(.semibold))
+                    Picker("", selection: $d.mode) {
+                        ForEach(IntruderDetector.Mode.allCases, id: \.self) { mode in
+                            Label(mode.rawValue, systemImage: mode == .economy ? "leaf" : "eye").tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    Text(d.mode == .economy
+                         ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ ไฟกล้องติดแค่ไม่กี่วินาที"
+                         : "เปิดกล้องตลอด จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .pickerStyle(.segmented)
-                Text(d.mode == .economy
-                     ? "เปิดกล้องเฉพาะตอนมีคนกลับมาแตะเครื่อง และสุ่มเช็กเป็นระยะ — ไฟกล้องติดแค่ไม่กี่วินาที"
-                     : "เปิดกล้องตลอด — จับคนแอบดูจอได้ แต่ไฟกล้องติดค้างและใช้แบตมากกว่า")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
 
-            if let event = d.lastEvent {
-                Text(event).font(.caption).foregroundStyle(.secondary)
-            }
-            if let error = d.lastError {
-                HStack {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                    Button("ล้าง") { d.clearError() }.buttonStyle(.link).font(.caption)
+            if d.lastEvent != nil || d.lastError != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let event = d.lastEvent {
+                        Label(event, systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let error = d.lastError {
+                        HStack {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption).foregroundStyle(.red)
+                            Button("ล้าง") { d.clearError() }.buttonStyle(.link).font(.caption)
+                        }
+                    }
                 }
             }
-            Button("เปิดโฟลเดอร์รูปผู้บุกรุก") { d.openPhotosFolder() }
-                .buttonStyle(.link)
+
+            Button {
+                d.openPhotosFolder()
+            } label: {
+                Label("เปิดโฟลเดอร์รูปผู้บุกรุก", systemImage: "photo.on.rectangle")
+            }
+            .buttonStyle(.link)
         }
         .onAppear { d.refreshPermissions() }
+    }
+
+    private var powerTitle: String {
+        switch d.health {
+        case .off: "ปิดอยู่"
+        case .running: "กำลังเฝ้าเครื่อง"
+        case .dryRun: "โหมดทดสอบ (ไม่ล็อคจริง)"
+        case .problem: "มีปัญหา"
+        }
+    }
+
+    private var statusColor: Color {
+        switch d.health {
+        case .off: .secondary.opacity(0.4)
+        case .running: notifier.health == .error ? .orange : .green
+        case .dryRun: .blue
+        case .problem: .red
+        }
     }
 
     // MARK: - เริ่มต้นใช้งาน
@@ -59,9 +101,19 @@ struct IntruderDetectView: View {
             && d.hasEnoughFaces && d.testedOK
     }
 
+    private var stepsDone: Int {
+        [d.cameraAuth == .authorized, d.hasAccessibility, notifier.health != .notConfigured,
+         d.hasEnoughFaces, d.testedOK].filter { $0 }.count
+    }
+
     private var onboarding: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("เริ่มต้นใช้งาน").font(.subheadline.weight(.semibold))
+            HStack {
+                Text("เริ่มต้นใช้งาน").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(stepsDone)/5").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ProgressView(value: Double(stepsDone), total: 5)
             step(1, "สิทธิ์กล้อง", done: d.cameraAuth == .authorized) {
                 if !d.hasCamera {
                     Text("ไม่พบกล้อง — ต่อกล้องก่อน").font(.caption).foregroundStyle(.orange)
@@ -104,6 +156,16 @@ struct IntruderDetectView: View {
 
 // MARK: - โหมดการตรวจจับ
 
+/// Sonar ยังไม่เสถียร: ต้องใช้เสียงลำโพงค่อนข้างดังถึงจะจับได้ดี
+struct SonarBetaNotice: View {
+    var body: some View {
+        BetaNotice(
+            title: "Sonar ยังเป็นฟีเจอร์ทดลอง (Beta)",
+            message: "ตอนนี้ต้องเปิดเสียงลำโพงในตัวค่อนข้างดังถึงจะจับการเคลื่อนไหวได้ดี ถ้าเสียงเบาอาจจับไม่ได้หรือจับช้า "
+                + "และบางคน (โดยเฉพาะเด็ก) หรือสัตว์เลี้ยงอาจได้ยินเสียงแหลม ถ้าต้องการความแน่นอนให้ใช้โหมดกล้องอย่างเดียว")
+    }
+}
+
 /// ตัวเลือกโหมด (บนสุดของหน้า) + โหมดที่ทำงานจริง (กรณีสลับไปกล้องชั่วคราว พร้อมเหตุผล)
 struct DetectionModePicker: View {
     @ObservedObject var d: IntruderDetector
@@ -112,7 +174,7 @@ struct DetectionModePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Picker("โหมดการตรวจจับ", selection: Binding(get: { d.detectionMode }, set: { d.selectDetectionMode($0) })) {
-                ForEach(IntruderDetector.DetectionMode.allCases) { Text($0.title).tag($0) }
+                ForEach(IntruderDetector.DetectionMode.allCases) { Text($0 == .sonar ? "\($0.title) β" : $0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -129,9 +191,13 @@ struct DetectionModePicker: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             Text(d.detectionMode == .camera
-                 ? "ใช้กล้องตรวจหน้าอย่างเดียว (แบบเดิม)"
+                 ? "ใช้กล้องตรวจหน้าอย่างเดียว เสถียรที่สุด"
                  : "ใช้ลำโพงและไมค์จับการเคลื่อนไหวด้วยเสียงความถี่สูง แล้วเปิดกล้องเฉพาะตอนมีคนเข้าใกล้")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if d.detectionMode == .sonar {
+                SonarBetaNotice()
+            }
         }
     }
 }
