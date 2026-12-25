@@ -126,7 +126,7 @@ final class ToolBox: ObservableObject {
             ToolEntry(
                 id: "cliphistory",
                 name: "ClipHistory",
-                subtitle: "ประวัติคลิปบอร์ด (\(clipHistory.hotKey.display)) เก็บในเครื่องเท่านั้น",
+                subtitle: "ดูสิ่งที่เคยก็อปย้อนหลัง · \(clipHistory.hotKey.display)",
                 icon: "doc.on.clipboard",
                 badge: { AnyView(ClipBadge(h: self.clipHistory)) },
                 panel: { AnyView(ClipHistoryView(h: self.clipHistory)) },

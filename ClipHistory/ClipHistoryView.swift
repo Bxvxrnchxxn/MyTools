@@ -7,19 +7,39 @@ struct ClipHistoryView: View {
     @State private var confirmClear = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                ClipBadge(h: h)
-                Text(h.statusText).font(.caption).foregroundStyle(.secondary)
-            }
-
-            Toggle("เปิดใช้งาน (บันทึกประวัติคลิปบอร์ด)", isOn: $h.enabled)
+        VStack(alignment: .leading, spacing: 12) {
+            ToolPowerCard(icon: "doc.on.clipboard",
+                          title: powerTitle,
+                          status: h.statusText,
+                          statusColor: statusColor,
+                          isOn: $h.enabled)
 
             if h.enabled {
-                HStack {
-                    Button(h.paused ? "บันทึกต่อ" : "หยุดบันทึกชั่วคราว") { h.paused.toggle() }
-                    Button("เปิดประวัติ (\(h.hotKey.display))") { h.panel.show() }
+                // ปุ่มหลัก: เปิดหน้าต่างประวัติ
+                Button {
+                    h.panel.show()
+                } label: {
+                    HStack {
+                        Label("เปิดประวัติคลิปบอร์ด", systemImage: "list.bullet.rectangle")
+                        Spacer()
+                        Text(h.hotKey.display)
+                            .font(.caption.monospaced())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.2)))
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    h.paused.toggle()
+                } label: {
+                    Label(h.paused ? "บันทึกต่อ" : "หยุดบันทึกชั่วคราว",
+                          systemImage: h.paused ? "play.fill" : "pause.fill")
+                }
+                .help("หยุดเก็บสิ่งที่ก็อปชั่วคราว เช่น ตอนก็อปรหัสผ่าน (เปิดแอปใหม่จะกลับมาบันทึกเอง)")
             }
 
             if h.enabled && !h.hasAccessibility {
@@ -33,8 +53,20 @@ struct ClipHistoryView: View {
                 }
             }
 
-            Text("\(h.items.count) รายการ" + (pinnedCount > 0 ? " · ปักหมุด \(pinnedCount)" : ""))
-                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+
+            // ข้อมูลที่เก็บไว้
+            HStack(spacing: 12) {
+                Label("\(h.items.count) รายการ", systemImage: "tray.full")
+                if pinnedCount > 0 {
+                    Label("ปักหมุด \(pinnedCount)", systemImage: "pin.fill")
+                }
+                Spacer()
+                Label("เก็บในเครื่องเท่านั้น", systemImage: "lock.fill")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
             if let event = h.lastEvent {
                 Text(event).font(.caption2).foregroundStyle(.secondary)
             }
@@ -42,20 +74,45 @@ struct ClipHistoryView: View {
             if confirmClear {
                 HStack {
                     Text("ล้างทั้งหมด รวมที่ปักหมุด?").font(.caption)
+                    Spacer()
                     Button("ล้างเลย", role: .destructive) { h.clearAll(); confirmClear = false }
                     Button("ยกเลิก") { confirmClear = false }
                 }
                 .controlSize(.small)
             } else {
-                Button("ล้างประวัติทั้งหมด") { confirmClear = true }
-                    .buttonStyle(.link)
-                    .disabled(h.items.isEmpty)
+                Button(role: .destructive) {
+                    confirmClear = true
+                } label: {
+                    Label("ล้างประวัติทั้งหมด", systemImage: "trash")
+                }
+                .buttonStyle(.link)
+                .foregroundStyle(.red)
+                .disabled(h.items.isEmpty)
             }
         }
         .onAppear { h.refreshPermissions() }
     }
 
     private var pinnedCount: Int { h.items.filter(\.pinned).count }
+
+    private var powerTitle: String {
+        switch h.health {
+        case .off: "ปิดอยู่"
+        case .paused: "หยุดบันทึกชั่วคราว"
+        case .running, .limited: "กำลังบันทึก"
+        case .problem: "มีปัญหา"
+        }
+    }
+
+    private var statusColor: Color {
+        switch h.health {
+        case .off: .secondary.opacity(0.4)
+        case .running: .green
+        case .paused: .yellow
+        case .limited: .orange
+        case .problem: .red
+        }
+    }
 }
 
 /// เตือนว่ายังไม่มีสิทธิ์ Accessibility + ปุ่มพาไปให้สิทธิ์
