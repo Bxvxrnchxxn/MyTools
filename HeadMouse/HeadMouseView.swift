@@ -4,35 +4,124 @@ import SwiftUI
 struct HeadMouseView: View {
     @EnvironmentObject var t: HeadTracker
 
+    /// สวิตช์เปิด/ปิด — ถ้าเริ่มไม่สำเร็จ (เช่น ยังไม่ได้สิทธิ์) isRunning ยังเป็น false สวิตช์จะเด้งกลับเอง
+    private var running: Binding<Bool> {
+        Binding(get: { t.isRunning }, set: { $0 ? t.start() : t.stop() })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(t.status).font(.caption).foregroundStyle(.secondary)
+            BetaNotice()
 
-            HStack {
-                Button(t.isRunning ? "หยุด" : "เริ่ม") {
-                    t.isRunning ? t.stop() : t.start()
+            // เปิด/ปิด + สถานะ
+            HStack(spacing: 10) {
+                Image(systemName: "airpodspro")
+                    .font(.title2)
+                    .foregroundStyle(t.isRunning ? Color.accentColor : .secondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.isRunning ? "กำลังคุมเมาส์" : "ปิดอยู่").font(.body.weight(.medium))
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(t.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                            .frame(width: 6, height: 6)
+                        Text(t.status).lineLimit(2)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .keyboardShortcut(.defaultAction)
-                if t.mode == .head {
-                    Button("ตั้งกลางจอ (Recenter)") { t.recenter() }
-                        .disabled(!t.isRunning)
+                Spacer()
+                Toggle("", isOn: running)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+
+            // รูปแบบการควบคุม
+            VStack(alignment: .leading, spacing: 6) {
+                Text("รูปแบบการควบคุม").font(.subheadline.weight(.semibold))
+                Picker("", selection: $t.mode) {
+                    ForEach(ControlMode.allCases, id: \.self) { mode in
+                        Label(Self.title(mode), systemImage: Self.icon(mode)).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(Self.explain(t.mode))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Picker("ควบคุมแบบ", selection: $t.mode) {
-                ForEach(ControlMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            if t.mode == .head {
+                HStack {
+                    Button {
+                        t.recenter()
+                    } label: {
+                        Label("ตั้งกลางจอ", systemImage: "scope")
+                    }
+                    .disabled(!t.isRunning)
+                    Text(t.isRunning ? "มองตรงไปที่กลางจอแล้วกด" : "เปิดสวิตช์ก่อน")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .pickerStyle(.segmented)
 
             if t.mode == .head && t.eyeTrackingEnabled {
                 HStack {
-                    Button("คาลิเบรตสายตา") { t.calibrateGaze() }
-                        .disabled(!t.isRunning || t.isCalibrating)
-                    Text(t.isRunning ? t.gazeStatus : "กดเริ่มก่อน แล้วจึงคาลิเบรต")
+                    Button {
+                        t.calibrateGaze()
+                    } label: {
+                        Label("คาลิเบรตสายตา", systemImage: "eye")
+                    }
+                    .disabled(!t.isRunning || t.isCalibrating)
+                    Text(t.isRunning ? t.gazeStatus : "เปิดสวิตช์ก่อน แล้วจึงคาลิเบรต")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private static func title(_ mode: ControlMode) -> String {
+        switch mode {
+        case .joystick: "จอยสติ๊ก"
+        case .head: "ตามหัว"
+        }
+    }
+
+    private static func icon(_ mode: ControlMode) -> String {
+        switch mode {
+        case .joystick: "arrow.up.and.down.and.arrow.left.and.right"
+        case .head: "person.crop.circle"
+        }
+    }
+
+    private static func explain(_ mode: ControlMode) -> String {
+        switch mode {
+        case .joystick: "เอียงหัวค้างไว้ เคอร์เซอร์จะเลื่อนไปทางนั้นเรื่อย ๆ หันกลับตรงเพื่อหยุด"
+        case .head: "หันหน้าไปตรงไหน เคอร์เซอร์จะไปอยู่ตรงนั้นบนจอ"
+        }
+    }
+}
+
+/// แถบเตือนว่าเป็นฟีเจอร์ทดลอง
+private struct BetaNotice: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "flask.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ฟีเจอร์ทดลอง (Beta) · ยังไม่เสถียร").font(.caption.weight(.semibold))
+                Text("เคอร์เซอร์อาจกระตุก ค้าง หรือขยับเองได้ ถ้าคุมไม่ได้ให้ใช้แทร็กแพดกดปิดสวิตช์ด้านล่าง")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.35)))
     }
 }
 

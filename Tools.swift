@@ -74,7 +74,7 @@ final class ToolBox: ObservableObject {
             ToolEntry(
                 id: "headmouse",
                 name: "HeadMouse",
-                subtitle: "คุมเมาส์ด้วยการหันหัว (AirPods)",
+                subtitle: "คุมเมาส์ด้วยการหันหัว (AirPods) · Beta",
                 icon: "airpodspro",
                 badge: { AnyView(RunningBadge(source: self.headTracker) { $0.isRunning }) },
                 panel: { AnyView(HeadMouseView().environmentObject(self.headTracker)) },
