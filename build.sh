@@ -2,13 +2,16 @@
 # สร้าง MyTools.app โดยไม่ต้องใช้ Xcode (ใช้แค่ Command Line Tools)
 # คอมไพล์ทุกไฟล์ .swift ในโฟลเดอร์นี้และโฟลเดอร์ย่อย — เพิ่มเครื่องมือใหม่ได้โดยไม่ต้องแก้สคริปต์
 # ยกเว้น HeadMouse/HeadMouseApp.swift ซึ่งเป็นจุดเริ่มของแอป HeadMouse แบบแยก (มี @main ของตัวเอง)
-# วิธีใช้: bash build.sh
+# วิธีใช้: bash build.sh                 (เฉพาะสถาปัตยกรรมของเครื่องนี้ เร็วกว่า ใช้ตอนพัฒนา)
+#         UNIVERSAL=1 bash build.sh     (Apple Silicon + Intel ในไฟล์เดียว ใช้ตอนทำ DMG แจก)
 set -e
 cd "$(dirname "$0")"
 
 NAME="MyTools"
 APP="$NAME.app"
 ARCH="$(uname -m)"   # arm64 (Apple Silicon) หรือ x86_64 (Intel)
+VERSION="$(tr -d '[:space:]' 2>/dev/null < VERSION || echo 0.0.0)"   # เลขเวอร์ชันอยู่ในไฟล์ VERSION
+BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"           # เลข build = จำนวน commit (เพิ่มขึ้นเอง)
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "ยังไม่มี Swift compiler — รัน: xcode-select --install แล้วลองใหม่"
@@ -29,8 +32,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>        <string>local.mytools</string>
     <key>CFBundleName</key>              <string>$NAME</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key>           <string>1</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key>           <string>$BUILD</string>
     <key>LSMinimumSystemVersion</key>    <string>14.0</string>
     <key>LSUIElement</key>               <true/>
     <key>NSMotionUsageDescription</key>
@@ -54,11 +57,21 @@ while IFS= read -r file; do
   SOURCES+=("$file")
 done < <(find . -name '*.swift' ! -path './HeadMouse/HeadMouseApp.swift' ! -path '*.app/*' | sort)
 
-echo "→ คอมไพล์ ($ARCH): ${SOURCES[*]}"
-swiftc -parse-as-library -O \
-  -target "$ARCH-apple-macos14.0" \
-  "${SOURCES[@]}" \
-  -o "$APP/Contents/MacOS/$NAME"
+compile() {   # $1 = arm64 | x86_64, $2 = ไฟล์ปลายทาง
+  swiftc -parse-as-library -O -target "$1-apple-macos14.0" "${SOURCES[@]}" -o "$2"
+}
+
+if [ "${UNIVERSAL:-0}" = "1" ]; then
+  echo "→ คอมไพล์ universal (arm64 + x86_64) เวอร์ชัน $VERSION ($BUILD)"
+  TMP="$(mktemp -d)"
+  compile arm64 "$TMP/$NAME-arm64"
+  compile x86_64 "$TMP/$NAME-x86_64"
+  lipo -create "$TMP/$NAME-arm64" "$TMP/$NAME-x86_64" -output "$APP/Contents/MacOS/$NAME"
+  rm -rf "$TMP"
+else
+  echo "→ คอมไพล์ ($ARCH) เวอร์ชัน $VERSION ($BUILD): ${SOURCES[*]}"
+  compile "$ARCH" "$APP/Contents/MacOS/$NAME"
+fi
 
 echo "→ เซ็นแอปแบบ ad-hoc"
 # ผูกตัวตนกับ identifier แทน cdhash เพื่อไม่ให้สิทธิ์ Motion / Accessibility หลุดทุกครั้งที่ build
