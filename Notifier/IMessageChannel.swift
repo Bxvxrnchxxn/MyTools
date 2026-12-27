@@ -103,7 +103,7 @@ final class IMessageChannel: ObservableObject, NotificationChannel {
         return copy
     }
 
-    /// เบอร์โทร → แบบสากล เช่น 098-123-1234 → +66981231234 (อีเมลคงไว้ตามเดิม)
+    /// เบอร์โทร → แบบสากล เช่น 0xx-xxx-xxxx → +66xxxxxxxxx (อีเมลคงไว้ตามเดิม)
     static func normalize(_ handle: String) -> String {
         let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains("@") { return trimmed }

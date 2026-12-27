@@ -1,7 +1,7 @@
 import Foundation
 
 /// แปลงเบอร์ที่ผู้ใช้พิมพ์ให้เป็นแบบสากล (+รหัสประเทศ) เพราะ iMessage ผูกกับเบอร์แบบนั้น
-/// เช่น ภูมิภาคไทย: "098-123-1234" → "+66981231234"
+/// เช่น ภูมิภาคไทย: "0xx-xxx-xxxx" → "+66xxxxxxxxx"
 /// รหัสประเทศเดาจากภูมิภาคของเครื่อง (ไม่ hardcode) และผู้ใช้แก้ได้ในหน้าตั้งค่า
 enum PhoneFormat {
     private static let key = "notifier.countryCode"
@@ -30,7 +30,7 @@ enum PhoneFormat {
             // ตัด 0 ตัวหน้า (trunk prefix) — ยกเว้นประเทศที่เก็บ 0 ไว้ในเบอร์สากล เช่น อิตาลี
             return "+" + code + (keepsLeadingZero.contains(code) ? digits : String(digits.dropFirst()))
         }
-        // พิมพ์รหัสประเทศมาแล้วแต่ไม่มี + เช่น 66981231234 (ยาวกว่าเบอร์ในประเทศ)
+        // พิมพ์รหัสประเทศมาแล้วแต่ไม่มี + เช่น 66xxxxxxxxx (ยาวกว่าเบอร์ในประเทศ)
         if digits.hasPrefix(code), digits.count > code.count + 8 { return "+" + digits }
         return "+" + code + digits
     }
