@@ -8,6 +8,10 @@ struct IntruderDetectView: View {
     @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
+        IntruderKeychainGate(d: d) { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             ToolPowerCard(icon: "person.badge.shield.checkmark",
                           title: powerTitle,
@@ -19,6 +23,7 @@ struct IntruderDetectView: View {
                 Label("ลงทะเบียนหน้าให้ครบก่อนจึงจะเปิดได้", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            DiscordLockedRow(d: d, discord: notifier.discord)
             if d.health == .running && notifier.health == .error {
                 Label("ล็อคได้ แต่ส่งแจ้งเตือนมีปัญหา: \(notifier.healthText)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
@@ -198,6 +203,56 @@ struct DetectionModePicker: View {
             if d.detectionMode == .sonar {
                 SonarBetaNotice()
             }
+        }
+    }
+}
+
+// MARK: - Keychain
+
+/// กดปฏิเสธตอน macOS ขอรหัสผ่านเพื่ออ่านข้อมูลหน้า → ทั้งหน้าเหลือแค่การ์ดขออนุญาต ใช้ส่วนอื่นไม่ได้จนกว่าจะอนุญาต
+/// ครอบหน้าหลักและทุกหมวดตั้งค่าของ IntruderDetect
+struct IntruderKeychainGate<Content: View>: View {
+    @ObservedObject var d: IntruderDetector
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        // ห้ามสั่งถามรหัสผ่านเองตอนหน้าโผล่ (onAppear) — หน้าต่างของ macOS ทำให้เมนูปิดแล้วเปิดใหม่ จะถามวนไม่จบ
+        // ถามเฉพาะตอนผู้ใช้กด "อนุญาต" หรือเปิดสวิตช์เอง
+        if d.needsKeychain {
+            card
+        } else {
+            content()
+        }
+    }
+
+    private var card: some View {
+            KeychainPermissionCard(
+                title: "อนุญาตให้ IntruderDetect อ่านข้อมูลหน้า",
+                message: "IntruderDetect ต้องใช้หน้าที่ลงทะเบียนไว้ เพื่อแยกว่าใครเป็นเจ้าของเครื่อง ข้อมูลหน้ายังอยู่ครบ ไม่ได้หายไปไหน",
+                impacts: ["เฝ้าเครื่องและล็อคจอ", "โหมดทดสอบ", "ลงทะเบียนหรือแก้ไขหน้า"],
+                onAllow: d.retryKeychain)
+    }
+}
+
+/// เปิดเฝ้าเครื่องอยู่ แต่ Discord Webhook ยังไม่ได้อนุญาตให้อ่าน → แจ้งเตือนเข้า Discord จะไม่ถูกส่ง
+/// แยกจากข้อมูลหน้า: กดปุ่มนี้ถึงจะเด้งหน้าต่างของ Discord
+struct DiscordLockedRow: View {
+    @ObservedObject var d: IntruderDetector
+    @ObservedObject var discord: DiscordChannel
+
+    var body: some View {
+        if d.enabled && discord.isEnabled && discord.hasWebhook && !discord.unlocked {
+            HStack(spacing: 8) {
+                Image(systemName: "bell.slash.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("แจ้งเตือน Discord ยังใช้ไม่ได้").font(.caption.weight(.semibold))
+                    Text("ต้องอนุญาตให้อ่าน Webhook ใน Keychain ก่อน").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("อนุญาต") { discord.unlock() }.controlSize(.small)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.1)))
         }
     }
 }

@@ -203,26 +203,28 @@ final class ToolBox: ObservableObject {
                 panel: { AnyView(IntruderDetectView(d: self.intruderDetector, notifier: self.notifier)) },
                 settings: [
                     SettingsPage(id: "faces", title: "ใบหน้าเจ้าของ", icon: "person.crop.circle.badge.checkmark") {
-                        AnyView(IntruderFacesSettings(d: self.intruderDetector))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { IntruderFacesSettings(d: self.intruderDetector) })
                     },
                     SettingsPage(id: "test", title: "ทดสอบ", icon: "testtube.2") {
-                        AnyView(IntruderTestSettings(d: self.intruderDetector, notifier: self.notifier))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { IntruderTestSettings(d: self.intruderDetector, notifier: self.notifier) })
                     },
                     SettingsPage(id: "detect", title: "การตรวจจับ", icon: "viewfinder") {
-                        AnyView(IntruderDetectionSettings(d: self.intruderDetector))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { IntruderDetectionSettings(d: self.intruderDetector) })
                     },
                     SettingsPage(id: "lock", title: "เงื่อนไขการล็อค", icon: "lock") {
-                        AnyView(IntruderLockSettings(d: self.intruderDetector))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { IntruderLockSettings(d: self.intruderDetector) })
                     },
                     SettingsPage(id: "notify", title: "การแจ้งเตือน", icon: "bell") {
-                        AnyView(IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { IntruderNotifySettings(d: self.intruderDetector, notifier: self.notifier) })
                     },
                     SettingsPage(id: "sonar", title: "Sonar (Beta)", icon: "dot.radiowaves.left.and.right") {
-                        AnyView(SonarSettings(d: self.intruderDetector, s: self.intruderDetector.sonar,
-                                              c: self.intruderDetector.sonarCalibrator))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) {
+                            SonarSettings(d: self.intruderDetector, s: self.intruderDetector.sonar,
+                                          c: self.intruderDetector.sonarCalibrator)
+                        })
                     },
                     SettingsPage(id: "sonardebug", title: "Sonar (ดีบัก)", icon: "waveform") {
-                        AnyView(SonarDebugSettings(s: self.intruderDetector.sonar))
+                        AnyView(IntruderKeychainGate(d: self.intruderDetector) { SonarDebugSettings(s: self.intruderDetector.sonar) })
                     },
                 ]
             ),

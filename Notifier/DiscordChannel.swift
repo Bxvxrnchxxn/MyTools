@@ -11,7 +11,14 @@ final class DiscordChannel: ObservableObject, NotificationChannel {
     private static let enabledKey = "notifier.discord.enabled"
     private static let attachKey = "notifier.discord.attachImage"
 
-    @Published private(set) var webhookURL: String
+    /// ว่างไว้จนกว่าจะ unlock() — ไม่อ่าน Keychain ตอนเปิดแอป จะได้ไม่เด้งหน้าต่างขอรหัสผ่านทั้งที่ยังไม่ได้ใช้
+    @Published private(set) var webhookURL = ""
+    /// มี Webhook เก็บไว้ใน Keychain (เช็กโดยไม่อ่านค่าลับ)
+    @Published private(set) var hasWebhook: Bool
+    /// อ่าน Webhook จาก Keychain ได้แล้ว
+    @Published private(set) var unlocked = false
+    /// ผู้ใช้กด Deny ตอน macOS ขอรหัสผ่าน — กด "ลองอีกครั้ง" เพื่อให้ถามใหม่
+    @Published private(set) var locked = false
     @Published var isEnabled: Bool {
         didSet { UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey) }
     }
@@ -21,16 +28,35 @@ final class DiscordChannel: ObservableObject, NotificationChannel {
     }
 
     init() {
-        webhookURL = Keychain.string(Self.keychainAccount) ?? ""
+        hasWebhook = Keychain.exists(Self.keychainAccount)
         isEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
         attachImage = UserDefaults.standard.object(forKey: Self.attachKey) as? Bool ?? true
     }
 
-    var isConfigured: Bool { Self.isValid(webhookURL) }
+    /// อ่าน Webhook จาก Keychain (macOS อาจขอรหัสผ่านเครื่อง) — เรียกตอนเปิดเฝ้าเครื่องหรือกดส่งทดสอบ
+    /// ห้ามเรียกตอนจับผู้บุกรุกได้ เพราะคนหน้าเครื่องตอนนั้นกด Deny ได้
+    func unlock() {
+        guard hasWebhook, !unlocked else { return }
+        switch Keychain.read(Self.keychainAccount) {
+        case .value(let url):
+            webhookURL = url
+            unlocked = true
+            locked = false
+        case .missing:
+            hasWebhook = false
+            locked = false
+        case .locked:
+            locked = true
+        }
+    }
+
+    /// ตั้งไว้แล้ว (ก่อนปลดล็อกดูจากว่ามีของใน Keychain ไหม)
+    var isConfigured: Bool { unlocked ? Self.isValid(webhookURL) : hasWebhook }
 
     /// แสดงแค่ท้าย URL ในหน้าตั้งค่า ไม่โชว์ทั้งหมด
     var maskedURL: String {
         guard isConfigured else { return "" }
+        guard unlocked else { return "(เก็บไว้ใน Keychain)" }
         return "…/webhooks/…\(webhookURL.suffix(6))"
     }
 
@@ -40,6 +66,9 @@ final class DiscordChannel: ObservableObject, NotificationChannel {
         if url.isEmpty {
             Keychain.set(nil, for: Self.keychainAccount)
             webhookURL = ""
+            hasWebhook = false
+            unlocked = false
+            locked = false
             return nil
         }
         guard Self.isValid(url) else {
@@ -47,6 +76,9 @@ final class DiscordChannel: ObservableObject, NotificationChannel {
         }
         guard Keychain.set(url, for: Self.keychainAccount) else { return "บันทึกลง Keychain ไม่ได้" }
         webhookURL = url
+        hasWebhook = true
+        unlocked = true
+        locked = false
         return nil
     }
 
@@ -58,6 +90,9 @@ final class DiscordChannel: ObservableObject, NotificationChannel {
     }
 
     func send(text: String, image: URL?) async throws {
+        if hasWebhook && !unlocked {
+            throw NotifyError("ยังไม่ได้อนุญาตให้อ่าน Discord Webhook ใน Keychain — เปิดหน้า IntruderDetect แล้วกด \"ลองอีกครั้ง\"")
+        }
         guard let url = URL(string: webhookURL), isConfigured else {
             throw NotifyError("ยังไม่ได้ใส่ Discord Webhook URL")
         }

@@ -65,7 +65,20 @@ final class IntruderDetector: ObservableObject {
 
     // MARK: การตั้งค่า (เก็บใน UserDefaults)
 
-    @Published var enabled: Bool { didSet { store(enabled, "enabled"); if !enabled { sonar.stop() }; resetTracking(); update() } }
+    @Published var enabled: Bool {
+        didSet {
+            if enabled {
+                unlockSecrets()
+                // ผู้ใช้กดปฏิเสธ → สวิตช์เด้งกลับเป็นปิด (ตั้งค่าใน didSet ไม่เรียก didSet ซ้ำ)
+                // แล้วจำไว้ว่าตั้งใจจะเปิด พออนุญาตแล้วจะเปิดให้เอง
+                if keychainLocked { enabled = false; enableAfterUnlock = true }
+            }
+            store(enabled, "enabled")
+            if !enabled { sonar.stop() }
+            resetTracking()
+            update()
+        }
+    }
     @Published var mode: Mode { didSet { store(mode.rawValue, "mode"); resetTracking(); update() } }
     /// โหมดที่ผู้ใช้เลือก — เปลี่ยนผ่าน selectDetectionMode() เท่านั้น (Sonar ต้องผ่านการสอบเทียบก่อน)
     @Published private(set) var detectionMode: DetectionMode
@@ -83,7 +96,13 @@ final class IntruderDetector: ObservableObject {
     @Published var absentSeconds: Double { didSet { store(absentSeconds, "absentSeconds") } }
     @Published var notifyCooldown: Double { didSet { store(notifyCooldown, "notifyCooldown") } }
     /// แสดงผลสด ไม่ล็อคจริง ไม่ส่งแจ้งเตือน (ไม่บันทึกค่า เปิดแอปใหม่จะปิดเอง)
-    @Published var dryRun = false { didSet { resetTracking(); update() } }
+    @Published var dryRun = false {
+        didSet {
+            if dryRun { unlockSecrets(); if keychainLocked { dryRun = false } }
+            resetTracking()
+            update()
+        }
+    }
 
     // MARK: สถานะ
 
@@ -96,6 +115,12 @@ final class IntruderDetector: ObservableObject {
     @Published private(set) var idleSeconds: TimeInterval = 0
     @Published private(set) var verifying = false
     @Published private(set) var profile: FaceProfile?
+    /// อ่านข้อมูลหน้าจาก Keychain แล้ว (ไม่อ่านตอนเปิดแอปถ้ายังไม่ได้เปิดเฝ้าเครื่อง จะได้ไม่เด้งขอรหัสผ่านโดยไม่จำเป็น)
+    @Published private(set) var profileLoaded = false
+    /// ผู้ใช้กด Deny ตอน macOS ขอรหัสผ่านเพื่ออ่านข้อมูลหน้า — กด "ลองอีกครั้ง" ให้ถามใหม่
+    @Published private(set) var keychainLocked = false
+    /// กดเปิดเฝ้าเครื่องแล้วโดนปฏิเสธ Keychain → อนุญาตเมื่อไหร่ค่อยเปิดให้
+    private var enableAfterUnlock = false
     @Published private(set) var profileError: String?
     @Published private(set) var cameraAuth = AVCaptureDevice.authorizationStatus(for: .video)
     @Published private(set) var hasAccessibility = ScreenLock.hasAccessibility
@@ -204,7 +229,7 @@ final class IntruderDetector: ObservableObject {
         lockWatcher.onChange = { [weak self] in self?.screenLockChanged($0) }
 
         loadEngine()
-        loadProfile()
+        askKeychainAtLaunch()
         cleanOldPhotos()
         housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -227,7 +252,8 @@ final class IntruderDetector: ObservableObject {
         else if cameraAuth == .denied || cameraAuth == .restricted { list.append("ไม่ได้รับสิทธิ์กล้อง") }
         else if cameraAuth == .notDetermined { list.append("ยังไม่ได้ขอสิทธิ์กล้อง") }
         if !hasAccessibility { list.append("ไม่ได้รับสิทธิ์ Accessibility (ใช้กด ⌃⌘Q ล็อคจอ)") }
-        if let profileError { list.append(profileError) }
+        if keychainLocked { list.append("ยังไม่ได้อนุญาตให้อ่านข้อมูลหน้าใน Keychain") }
+        else if let profileError { list.append(profileError) }
         else if !hasEnoughFaces { list.append("ยังลงทะเบียนหน้าไม่ครบ (อย่างน้อย \(Self.minimumPoses) ท่า)") }
         if let lastError { list.append(lastError) }
         return list
@@ -254,9 +280,55 @@ final class IntruderDetector: ObservableObject {
         }
     }
 
+    /// ลงทะเบียนครบไหม (ใช้กับหน้าจอ) — ก่อนอ่าน Keychain ดูจากจำนวนท่าที่จำไว้ ซึ่งไม่ใช่ข้อมูลลับ
     var hasEnoughFaces: Bool {
+        if profileLoaded { return profileReady }
+        if let count = FaceStore.cachedPoseCount { return count >= Self.minimumPoses }
+        return FaceStore.exists   // เวอร์ชันก่อนไม่ได้จำจำนวนไว้ — มีไฟล์หน้าก็ถือว่าลงทะเบียนแล้ว
+    }
+
+    /// อ่านหน้าที่ลงทะเบียนไว้ได้จริงและครบ — การตัดสินว่าใครเป็นคนอื่นต้องใช้ตัวนี้เท่านั้น
+    private var profileReady: Bool {
         guard let profile, profile.modelIdentifier == engineModel else { return false }
         return profile.countsByLabel.count >= Self.minimumPoses
+    }
+
+    /// อ่านข้อมูลหน้าจาก Keychain (macOS อาจเด้งหน้าต่างขอรหัสผ่าน "face data key")
+    /// เรียกเมื่อผู้ใช้เปิดใช้ฟีเจอร์: เปิดเฝ้าเครื่อง, โหมดทดสอบ, หน้าใบหน้าเจ้าของ/ทดสอบ
+    /// Discord Webhook แยกไปขอเฉพาะตอนใช้ Discord (หน้าการแจ้งเตือน) — ไม่เด้งต่อกันสองหน้าต่าง
+    func unlockSecrets() {
+        if !profileLoaded || keychainLocked { loadProfile() }
+    }
+
+    /// ต้องได้รับอนุญาต Keychain ก่อนถึงจะใช้หน้า IntruderDetect ได้
+    /// (มีหน้าที่ลงทะเบียนไว้ แต่ยังไม่ได้อ่าน หรือผู้ใช้กดปฏิเสธ) — หน้าจอแสดงการ์ดขออนุญาตแทนทั้งหน้า
+    var needsKeychain: Bool { keychainLocked || (!profileLoaded && FaceStore.exists) }
+
+    /// เปิดแอปครั้งแรกหลัง build / ติดตั้ง / อัปเดต: ถามก่อนเลย (ข้อมูลหน้า แล้วค่อย Discord)
+    /// ถ้าผู้ใช้ปฏิเสธ จะไม่ถามตอนเปิดแอปอีกจนกว่าจะ build ใหม่ ไปขอผ่านการ์ดในหน้าฟีเจอร์แทน
+    /// ยกเว้นเปิดเฝ้าเครื่องค้างไว้ ต้องใช้ทันทีจึงถามทุกครั้งที่เปิดแอป
+    private func askKeychainAtLaunch() {
+        // MyToolsBuildID ไม่ซ้ำทุกครั้งที่ build (build.sh ใส่ให้) → build ใหม่หรืออัปเดตแล้วจะถามตอนเปิดครั้งแรกเสมอ
+        let info = Bundle.main.infoDictionary
+        let build = info?["MyToolsBuildID"] as? String ?? info?["CFBundleVersion"] as? String ?? "0"
+        let key = "intruder.keychainAskedBuild"
+        let firstLaunchOfBuild = UserDefaults.standard.string(forKey: key) != build
+        guard enabled || firstLaunchOfBuild else { return }
+        UserDefaults.standard.set(build, forKey: key)
+        unlockSecrets()
+        // ปฏิเสธข้อมูลหน้าแล้ว ไม่ถาม Discord ต่อ (ผู้ใช้กำลังปฏิเสธ ไม่ต้องเด้งซ้อน)
+        if !keychainLocked && notifier.discord.isEnabled { notifier.discord.unlock() }
+    }
+
+    /// ปุ่ม "อนุญาต" หลังกดปฏิเสธ — ให้ macOS ถามรหัสผ่านใหม่ ไม่ต้องปิดเปิดแอป
+    func retryKeychain() {
+        unlockSecrets()
+        if !keychainLocked && enableAfterUnlock {
+            enableAfterUnlock = false
+            enabled = true
+        }
+        resetTracking()
+        update()
     }
 
     // MARK: - โหมดการตรวจจับ
@@ -308,6 +380,12 @@ final class IntruderDetector: ObservableObject {
     }
 
     func startEnrollment(_ label: String) {
+        unlockSecrets()
+        // ยังเปิดข้อมูลหน้าเดิมไม่ได้ → ห้ามบันทึก ไม่งั้นหน้าที่ลงทะเบียนไว้จะถูกเขียนทับ
+        guard profileLoaded, !keychainLocked else {
+            enrollMessage = "ต้องอนุญาตให้อ่านข้อมูลหน้าใน Keychain ก่อน"
+            return
+        }
         lastError = nil
         enrollMessage = "มองกล้องค้างไว้ (\(label))…"
         enrolling = (label, Self.samplesPerPose)
@@ -321,6 +399,7 @@ final class IntruderDetector: ObservableObject {
     }
 
     func deleteLabel(_ label: String) {
+        unlockSecrets()
         guard var p = profile else { return }
         p.samples.removeAll { $0.label == label }
         saveProfile(p)
@@ -330,6 +409,8 @@ final class IntruderDetector: ObservableObject {
         FaceStore.delete()
         profile = nil
         profileError = nil
+        profileLoaded = true
+        keychainLocked = false
     }
 
     func openPhotosFolder() {
@@ -479,7 +560,7 @@ final class IntruderDetector: ObservableObject {
         contrast = frame.contrast
         cameraBlocked = frame.contrast < blockedContrast || frame.brightness < blockedBrightness
 
-        if dryRun && !testedOK && hasEnoughFaces && current.contains(where: { $0.kind == .owner }) {
+        if dryRun && !testedOK && profileReady && current.contains(where: { $0.kind == .owner }) {
             testedOK = true
             store(true, "testedOK")
         }
@@ -557,7 +638,7 @@ final class IntruderDetector: ObservableObject {
         }
 
         // 4. คนอื่น — เจ้าของนับทุกหน้า (หันไปคุยกับคนข้าง ๆ ก็ยังอยู่) แต่คนอื่นนับเฉพาะคนที่มองจอ
-        guard hasEnoughFaces else { return }
+        guard profileReady else { return }
         let ownerPresent = faces.contains { $0.kind == .owner }
         let strangers = faces.filter { $0.kind == .stranger && (!facingOnly || $0.facing) }
 
@@ -701,12 +782,20 @@ final class IntruderDetector: ObservableObject {
     private func loadProfile() {
         do {
             profile = try FaceStore.load()
+            profileLoaded = true
+            keychainLocked = false
             profileError = nil
+            rememberPoseCount()
             if let p = profile, p.modelIdentifier != engineModel, !p.samples.isEmpty {
                 profileError = "โมเดลจดจำหน้าเปลี่ยน (\(engineName)) — ต้องลงทะเบียนหน้าใหม่"
             }
+        } catch is FaceStore.KeychainLocked {
+            profile = nil
+            keychainLocked = true      // ยังไม่ถือว่าโหลดแล้ว จะได้ลองใหม่ได้
         } catch {
             profile = nil
+            profileLoaded = true
+            keychainLocked = false
             profileError = error.localizedDescription
         }
     }
@@ -715,10 +804,20 @@ final class IntruderDetector: ObservableObject {
         do {
             try FaceStore.save(p)
             profile = p
+            profileLoaded = true
+            keychainLocked = false
             profileError = nil
+            rememberPoseCount()
+        } catch is FaceStore.KeychainLocked {
+            keychainLocked = true
         } catch {
             profileError = error.localizedDescription
         }
+    }
+
+    private func rememberPoseCount() {
+        let usable = profile.flatMap { $0.modelIdentifier == engineModel ? $0 : nil }
+        FaceStore.cachedPoseCount = usable?.countsByLabel.count ?? 0
     }
 
     private func store(_ value: Any, _ key: String) {

@@ -12,6 +12,7 @@ APP="$NAME.app"
 ARCH="$(uname -m)"   # arm64 (Apple Silicon) หรือ x86_64 (Intel)
 VERSION="$(tr -d '[:space:]' 2>/dev/null < VERSION || echo 0.0.0)"   # เลขเวอร์ชันอยู่ในไฟล์ VERSION
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"           # เลข build = จำนวน commit (เพิ่มขึ้นเอง)
+BUILD_ID="$(date +%Y%m%d%H%M%S)"   # ไม่ซ้ำทุกครั้งที่ build — แอปใช้รู้ว่าเป็นการเปิดครั้งแรกหลัง build/อัปเดต (ขอสิทธิ์ Keychain)
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "ยังไม่มี Swift compiler — รัน: xcode-select --install แล้วลองใหม่"
@@ -34,6 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>       <string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key>           <string>$BUILD</string>
+    <key>MyToolsBuildID</key>            <string>$BUILD_ID</string>
     <key>LSMinimumSystemVersion</key>    <string>14.0</string>
     <key>LSUIElement</key>               <true/>
     <key>NSMotionUsageDescription</key>

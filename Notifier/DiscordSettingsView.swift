@@ -15,7 +15,21 @@ struct DiscordSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Discord").font(.subheadline.weight(.semibold))
+            if discord.hasWebhook && !discord.unlocked {
+                // ยังไม่ได้อนุญาต (หรือกดปฏิเสธ) → ใช้ส่วน Discord ไม่ได้จนกว่าจะกดอนุญาต (iMessage ยังใช้ได้ตามปกติ)
+                KeychainPermissionCard(
+                    title: "อนุญาตให้อ่าน Discord Webhook",
+                    message: "Webhook URL เก็บไว้ใน Keychain ของเครื่องนี้ ต้องอนุญาตก่อนถึงจะใช้ Discord ได้",
+                    impacts: ["ส่งแจ้งเตือนเข้า Discord", "ส่งทดสอบ", "เปลี่ยนหรือลบ Webhook"],
+                    onAllow: { discord.unlock() })
+            } else {
+                controls
+            }
+        }
+    }
 
+    @ViewBuilder
+    private var controls: some View {
             if discord.isConfigured && !editing {
                 HStack {
                     Label("Webhook \(discord.maskedURL)", systemImage: "checkmark.circle.fill")
@@ -72,7 +86,6 @@ struct DiscordSettingsView: View {
                 .padding(.top, 2)
             }
             .font(.caption)
-        }
     }
 
     private func save() {

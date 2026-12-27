@@ -36,6 +36,20 @@ enum FaceStore {
     private static let service = (Bundle.main.bundleIdentifier ?? "local.mytools") + ".intruderdetect"
     private static let account = "face-store-key"
 
+    /// ผู้ใช้กด Deny ตอน macOS ขอรหัสผ่านเพื่อเปิด Keychain (ข้อมูลหน้ายังอยู่ อนุญาตทีหลังก็อ่านได้)
+    struct KeychainLocked: LocalizedError {
+        var errorDescription: String? { "ยังไม่ได้อนุญาตให้อ่านข้อมูลหน้าใน Keychain" }
+    }
+
+    /// มีข้อมูลหน้าที่ลงทะเบียนไว้ไหม (ไม่ต้องเปิด Keychain)
+    static var exists: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    /// จำนวนท่าที่ลงทะเบียนไว้ (ไม่ใช่ข้อมูลลับ) — ให้หน้าจอรู้ว่าลงทะเบียนครบหรือยังโดยไม่ต้องเปิด Keychain
+    static var cachedPoseCount: Int? {
+        get { UserDefaults.standard.object(forKey: "intruder.facePoseCount") as? Int }
+        set { UserDefaults.standard.set(newValue, forKey: "intruder.facePoseCount") }
+    }
+
     static func load() throws -> FaceProfile? {
         guard let sealed = try? Data(contentsOf: file) else { return nil }
         guard let key = try readKey() else {
@@ -61,6 +75,7 @@ enum FaceStore {
 
     /// ลบทั้งข้อมูลหน้าและกุญแจ
     static func delete() {
+        cachedPoseCount = nil
         try? FileManager.default.removeItem(at: file)
         SecItemDelete(baseQuery as CFDictionary)
     }
@@ -81,7 +96,7 @@ enum FaceStore {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
-            throw NotifyError("เปิด Keychain ไม่ได้ (รหัส \(status))")
+            throw KeychainLocked()
         }
         return SymmetricKey(data: data)
     }

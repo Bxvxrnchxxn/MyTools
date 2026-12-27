@@ -153,6 +153,7 @@ final class Notifier: ObservableObject {
 
     /// ส่งทดสอบตรงไปที่ช่องทางเดียว ไม่เข้าคิว — ให้หน้าตั้งค่าเห็นข้อผิดพลาดทันที
     func sendTest(via channel: NotificationChannel) async throws {
+        (channel as? DiscordChannel)?.unlock()   // ผู้ใช้กดส่งทดสอบเอง → ขอรหัสผ่าน Keychain ได้ (ถ้ายังไม่ได้ปลดล็อก)
         let stamp = Self.timeText(Date())
         let imageURL = Self.testImage(stamp: stamp).flatMap(saveToOutbox)
         defer { cleanOutbox() }
