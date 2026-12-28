@@ -613,6 +613,10 @@ MyTools เก็บความลับ 2 อย่างไว้ใน Keych
 
 ## ประวัติเวอร์ชัน
 
+### ยังไม่ออกเวอร์ชัน (อยู่ใน `dev`)
+- ไอคอนแอปใหม่ (ขึ้นใน Applications, Launchpad, Spotlight, DMG และ System Settings)
+- ไอคอนบน menu bar เป็นรูปทรงเดียวกับไอคอนแอป แบบสีเดียว
+
 ### 1.0.1 (27 ธันวาคม 2026)
 - Keychain: ถามตอนเปิดแอปครั้งแรกหลังติดตั้ง/อัปเดต ถ้าปฏิเสธจะไปถามตอนใช้ฟีเจอร์นั้นแทน
 - หน้าต่างข้อมูลหน้ากับหน้าต่าง Discord แยกกัน เด้งเฉพาะตอนใช้ฟีเจอร์ของมัน ไม่เด้งต่อกัน
@@ -661,6 +665,13 @@ MyTools เก็บความลับ 2 อย่างไว้ใน Keych
 
 ---
 
+## สำหรับนักพัฒนา: เปลี่ยนไอคอน
+
+- **ไอคอนแอป:** แทนที่ `Resources/AppIcon-source.png` ด้วยรูปสี่เหลี่ยม 1024×1024 แล้วรัน `bash tools/make-icon.sh` สคริปต์จะตัดขอบมน เว้นขอบ ใส่เงาแบบไอคอน macOS และสร้าง `Resources/AppIcon.icns` ให้ commit ไฟล์ทั้งสอง แล้ว build ใหม่
+- **ไอคอน menu bar:** วาดด้วยโค้ดใน [Shared/MenuBarIcon.swift](Shared/MenuBarIcon.swift) เป็นภาพสีเดียว (template) macOS ระบายสีให้เองตามโหมดสว่าง/มืด
+
+---
+
 ## สำหรับนักพัฒนา: เพิ่มเครื่องมือใหม่
 
 ```
@@ -673,6 +684,8 @@ MyTools/
 ├── TrackpadSensor/       บริการกลาง: ข้อมูลนิ้วบนแทร็กแพด
 ├── Energy/               หน้าการใช้พลังงาน
 ├── HeadMouse/  IntruderDetect/  ClipHistory/  TrackpadScale/  Batteries/  LayoutFixer/
+├── Resources/            AppIcon-source.png (รูปต้นฉบับ 1024×1024) + AppIcon.icns
+├── tools/make-icon.sh    สร้าง AppIcon.icns ใหม่จากรูปต้นฉบับ (ไม่ได้คอมไพล์เข้าแอป)
 ├── VERSION               เลขเวอร์ชัน
 ├── build.sh              build แอป (UNIVERSAL=1 = Apple Silicon + Intel)
 └── make-dmg.sh           สร้าง DMG สำหรับแจก → dist/

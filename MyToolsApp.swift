@@ -6,9 +6,12 @@ struct MyToolsApp: App {
     @StateObject private var box = ToolBox()
 
     var body: some Scene {
-        MenuBarExtra("MyTools", systemImage: "square.grid.2x2") {
+        MenuBarExtra {
             HubView()
                 .environmentObject(box)
+        } label: {
+            Image(nsImage: MenuBarIcon.image)   // รูปทรงเดียวกับไอคอนแอป แบบสีเดียว
+                .accessibilityLabel("MyTools")
         }
         .menuBarExtraStyle(.window)
     }

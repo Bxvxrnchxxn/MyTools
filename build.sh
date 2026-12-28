@@ -21,7 +21,8 @@ fi
 
 echo "→ เตรียมโครงสร้างแอป"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # ไอคอนแอป — เปลี่ยนรูปด้วย tools/make-icon.sh
 
 echo "→ เขียน Info.plist"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -30,6 +31,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>        <string>$NAME</string>
+    <key>CFBundleIconFile</key>          <string>AppIcon</string>
     <key>CFBundleIdentifier</key>        <string>local.mytools</string>
     <key>CFBundleName</key>              <string>$NAME</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>
@@ -57,7 +59,7 @@ PLIST
 SOURCES=()
 while IFS= read -r file; do
   SOURCES+=("$file")
-done < <(find . -name '*.swift' ! -path './HeadMouse/HeadMouseApp.swift' ! -path '*.app/*' | sort)
+done < <(find . -name '*.swift' ! -path './HeadMouse/HeadMouseApp.swift' ! -path '*.app/*' ! -path './tools/*' | sort)
 
 compile() {   # $1 = arm64 | x86_64, $2 = ไฟล์ปลายทาง
   swiftc -parse-as-library -O -target "$1-apple-macos14.0" "${SOURCES[@]}" -o "$2"
